@@ -1,0 +1,39 @@
+# build products
+*.o
+*.so
+*.aux
+*.log
+*.out
+*.blg
+*.bbl
+*.fls
+*.fdb_latexmk
+__pycache__/
+bsmf/build/
+bsmf/build_*/
+build/
+.arxiv-build/
+paper/mf-arxiv.tar.gz
+# test and benchmark binaries
+tests/t_core
+tests/t_quant
+tests/t_unpack
+tests/t_layout
+tests/t_gemv
+tests/t_gemm
+tests/t_determinism
+tests/t_cuda
+tests/t_bsmf_fast
+tests/t_bsmf_cuda
+tests/bench_cpu
+tests/bench_cuda
+tests/bench_multi
+tests/bench_quant
+tests/bench_bsmf
+tests/bench_bsmf_cuda
+tests/dump_codes
+tests/t_mf16_consistency
+tests/codes.txt
+# the model weights are not part of the repository (see README)
+model/
+*.safetensors
