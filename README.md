@@ -1,6 +1,6 @@
 # MultiFloat (MF)
 
-[![Paper DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25727245.svg)](https://doi.org/10.5281/zenodo.25727245)
+[![Paper DOI](https://img.shields.io/badge/DOI-10.5281%2Fzenodo.25727245-1682D4)](https://doi.org/10.5281/zenodo.25727245)
 [![License: AGPL-3.0 or commercial](https://img.shields.io/badge/license-AGPL--3.0%20or%20commercial-blue)](COMMERCIAL.md)
 ![C++17](https://img.shields.io/badge/C%2B%2B-17-blue)
 ![CUDA sm_61+](https://img.shields.io/badge/CUDA-sm__61%2B-76b900)
