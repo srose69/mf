@@ -36,7 +36,7 @@ granted are recorded in [LICENSE-EXCEPTIONS](LICENSE-EXCEPTIONS).
 
 ## Earlier versions
 
-The versions up to 2.0.0 (tags `v1.0` and `v2.0.0`) were released under the
+The versions up to 2.0.0 (including tag `v1.0`) were released under the
 Apache License 2.0 with the LLVM exception. That grant is not withdrawn: those
 versions stay under it. The AGPL and the commercial license apply to version 3.0.0
 and later.

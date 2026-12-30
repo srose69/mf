@@ -134,6 +134,9 @@ class Acts(torch.Tensor):
         (16). kx None: the exponent that puts the smallest nonzero block at
         the scale byte 0 (reads the tensor back); a given kx encodes a row the
         same in every batch."""
+        width = mf._integer(width, "width")
+        if kx is not None:
+            kx = mf._integer(kx, "kx", -32768, 32767)
         if x.dtype not in _DTYPE_CODES:
             x = x.float()
         x = x.contiguous()
@@ -179,12 +182,15 @@ class Acts(torch.Tensor):
 
     def _values(self, dtype):
         """The values as a tensor of a floating-point dtype (a cast)."""
+        type_code = _float_dtype(dtype)
         out = torch.empty(self.shape, dtype=dtype, device=self.codes.device)
+        if math.prod(self.shape) == 0:
+            return out
         ref = self._as_ref()
         _c.check(
             _c.lib.mf_acts_to_values(
                 _c.ctypes.byref(ref),
-                _float_dtype(dtype),
+                type_code,
                 out.data_ptr(),
                 _c.ctypes.byref(_options(out.device)),
             )
@@ -234,7 +240,10 @@ class Acts(torch.Tensor):
             and args[1] in (0, -len(x.shape))
             and len(x.shape) == 2
         ):
-            i = args[2] % x.shape[0]
+            i = args[2]
+            if not -x.shape[0] <= i < x.shape[0]:
+                raise IndexError("MF-A row index out of range")
+            i %= x.shape[0]
             return x._replace(
                 x.codes[i : i + 1], x.scales[i : i + 1], (x.shape[1],)
             )
@@ -244,7 +253,7 @@ class Acts(torch.Tensor):
                 return x._replace(
                     x.codes[start:stop],
                     x.scales[start:stop],
-                    (stop - start, x.shape[1]),
+                    (max(0, stop - start), x.shape[1]),
                 )
         if func is aten.cat.default and (len(args) < 2 or args[1] == 0):
             return _cat(args[0])
@@ -269,9 +278,7 @@ def _plain_function(func, args, kwargs):
 
 
 def _slice(size, start=None, stop=None, step=1):
-    start = 0 if start is None else start
-    stop = size if stop is None else min(stop, size)
-    return start, stop, step
+    return slice(start, stop, step).indices(size)
 
 
 def _to_copy(x, dtype=None, device=None, **_):
@@ -466,7 +473,7 @@ def _binary(call, a, b, ko):
             _c.ctypes.byref(a._as_ref()),
             _c.ctypes.byref(b._as_ref()),
             _c.ctypes.byref(y),
-            _c.AUTO if ko is None else int(ko),
+            _c.AUTO if ko is None else mf._integer(ko, "ko", -32768, 32767),
             _c.ctypes.byref(_options(a.device)),
         )
     )
@@ -505,7 +512,11 @@ def _functional_linear(x, weight, bias=None):
             f"weights {tuple(weight.shape)} on {weight.device}"
         )
     codes, scales, y = _empty_output(rows, out_features, x.device)
-    ko = _c.AUTO if weight.ko is None else int(weight.ko)
+    ko = (
+        _c.AUTO
+        if weight.ko is None
+        else mf._integer(weight.ko, "ko", -32768, 32767)
+    )
     _c.check(
         _c.lib.mf_linear(
             weight.tensor._h,
@@ -568,8 +579,14 @@ class Linear(torch.nn.Module):
     def weight(self):
         """The weights as `Weights`, of the buffer `bsmf` (read again after it
         changed or moved)."""
-        key = (self.bsmf._version, self.bsmf.device, self.ko)
-        if self._weights is None or self._version != key:
+        version = None if self.bsmf.is_inference() else self.bsmf._version
+        key = (version, self.bsmf.device, self.ko)
+        if (
+            self._weights is None
+            or self._weights.data_bytes is not self.bsmf
+            or self._version != key
+            or version is None
+        ):
             self._weights = Weights(
                 self.bsmf, (self.out_features, self.in_features), self.ko
             )
@@ -618,28 +635,29 @@ def convert(module, width=4, block=16, activations=16, skip=None):
     """Replaces every torch.nn.Linear of a module (and the module itself) whose
     in_features the formats take (a multiple of the block size and of 32) by a
     `Linear` of BSMF weights, in place; skip(name, linear) -> True keeps a
-    layer. Returns the module (or its replacement)."""
+    layer. Shared modules keep one replacement; skip is evaluated on the
+    first path to each nested module. Returns the module (or its replacement)."""
 
     def eligible(lin):
         return lin.in_features % block == 0 and lin.in_features % 32 == 0
 
-    if isinstance(module, torch.nn.Linear):
-        return (
-            Linear.from_linear(module, width, block, activations)
-            if eligible(module)
-            else module
-        )
-    for name, child in list(module.named_modules()):
-        for cname, c in list(child.named_children()):
-            full = f"{name}.{cname}" if name else cname
-            if (
-                isinstance(c, torch.nn.Linear)
-                and eligible(c)
-                and not (skip and skip(full, c))
-            ):
-                setattr(
-                    child,
-                    cname,
-                    Linear.from_linear(c, width, block, activations),
-                )
-    return module
+    converted = {}
+
+    def visit(child, name):
+        if id(child) in converted:
+            return converted[id(child)]
+        result = child
+        if (
+            isinstance(child, torch.nn.Linear)
+            and eligible(child)
+            and not (name and skip and skip(name, child))
+        ):
+            result = Linear.from_linear(child, width, block, activations)
+        converted[id(child)] = result
+        for cname, c in list(result._modules.items()):
+            if c is not None:
+                full = f"{name}.{cname}" if name else cname
+                setattr(result, cname, visit(c, full))
+        return result
+
+    return visit(module, "")

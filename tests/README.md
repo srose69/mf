@@ -27,6 +27,7 @@ the same tests.
 | `cuda_t_gemm_bsmf<W>`, `cuda_t_mf16a`, `cuda_t_codec` | the CUDA kernels, the device helpers and the device codec against the host |
 | `cuda_t_mfw` | the CUDA kernels of the MF weights without blocks against the scalar reference |
 | `cuda_t_capi_tensor` | the C interface of the MF tensors on a CUDA device against the CPU |
+| `cuda_t_pieces` | host-side partitioning at the CUDA grid.y limit, without a device |
 | `capi_t_capi` | the C interface |
 | `capi_t_tensor` | the MF tensors of the C interface |
 | `python_t_bsmf`, `python_t_encode`, `python_selftest_*` | the kernels and the encoders against exact Python integers |
@@ -36,6 +37,11 @@ The cases of a test run in parallel (`support/harness.hpp`, `support/harness.py`
 `MF_TEST_THREADS` sets the number of cases in flight, `MF_TEST_INNER` the
 threads of the kernels in each (2 by default). Run a CUDA test on one device
 with `CUDA_VISIBLE_DEVICES=<id>`.
+
+The release, CPU and sanitizer presets run one test at a time because each
+test already uses the available cores. `ctest -j` overrides this choice.
+On Linux the sanitizer build preloads ASan and libstdc++ for the Python tests;
+leak detection is disabled for these Python processes only.
 
 `cuda_t_gemm_bsmf<W>` takes `shape=<tag>`, `block=<b>` and `profile=<u|q>` to
 run one kind of case.

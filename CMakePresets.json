@@ -44,9 +44,9 @@
     { "name": "probe-no-compute", "configurePreset": "probe-no-compute" }
   ],
   "testPresets": [
-    { "name": "release", "configurePreset": "release", "output": { "outputOnFailure": true }, "execution": { "jobs": 16 } },
-    { "name": "cpu", "configurePreset": "cpu", "output": { "outputOnFailure": true }, "execution": { "jobs": 16 } },
-    { "name": "san", "configurePreset": "san", "output": { "outputOnFailure": true }, "execution": { "jobs": 16 } },
+    { "name": "release", "configurePreset": "release", "output": { "outputOnFailure": true }, "execution": { "jobs": 1 } },
+    { "name": "cpu", "configurePreset": "cpu", "output": { "outputOnFailure": true }, "execution": { "jobs": 1 } },
+    { "name": "san", "configurePreset": "san", "output": { "outputOnFailure": true }, "execution": { "jobs": 1 } },
     { "name": "mutate-a-gt", "configurePreset": "mutate-a-gt", "output": { "outputOnFailure": true }, "execution": { "jobs": 16 } },
     { "name": "mutate-a-mu", "configurePreset": "mutate-a-mu", "output": { "outputOnFailure": true }, "execution": { "jobs": 16 } },
     { "name": "mutate-d16", "configurePreset": "mutate-d16", "output": { "outputOnFailure": true }, "execution": { "jobs": 16 } },

@@ -134,6 +134,25 @@ for dev in devices:
         torch.equal(x[2:5].float().cpu(), x.float().cpu()[2:5]),
         f"slice on {dev}",
     )
+    for start in (None, -100, -2, 0, 3, N, N + 10):
+        for stop in (None, -100, -1, 0, 1, N, N + 10):
+            s = slice(start, stop)
+            got, want = x[s], x.float()[s]
+            check(
+                got.shape == want.shape and torch.equal(got.float(), want),
+                f"slice {s} on {dev}",
+            )
+    for i in (-N - 1, N):
+        try:
+            x[i]
+            check(False, f"out of range select {i} on {dev}")
+        except IndexError:
+            check(True, "")
+    try:
+        x[3:1].to(torch.float64)
+        check(False, f"unsupported cast of an empty slice on {dev}")
+    except TypeError:
+        check(True, "")
     check(
         torch.equal(torch.cat([x[:3], x[3:]]).float().cpu(), x.float().cpu()),
         f"cat on {dev}",
@@ -255,6 +274,44 @@ for dev in devices:
         layer.state_dict()["bsmf"].dtype == torch.uint8,
         "the BSMF bytes in state_dict",
     )
+    for assign in (False, True):
+        old = mft.Linear.from_linear(model[0], 4, 8).to(dev)
+        replacement = copy.deepcopy(model[0]).to(dev)
+        with torch.no_grad():
+            replacement.weight.mul_(-2)
+        new = mft.Linear.from_linear(replacement, 4, 8)
+        before = old(x)
+        old.load_state_dict(new.state_dict(), assign=assign)
+        check(
+            torch.equal(old(x), new(x)) and not torch.equal(old(x), before),
+            f"load_state_dict assign={assign} invalidates weights on {dev}",
+        )
+    with torch.inference_mode():
+        inferred = mft.Linear.from_linear(model[0], 4, 8).to(dev)
+        expected = inferred(x)
+        inferred.bsmf.copy_(new.bsmf)
+        check(
+            torch.equal(inferred(x), new(x))
+            and not torch.equal(inferred(x), expected),
+            f"inference tensor weight updates on {dev}",
+        )
+    check(
+        torch.equal(inferred(x), new(x)),
+        f"layer created in inference_mode used outside it on {dev}",
+    )
+
+shared = torch.nn.Linear(K, 64, bias=False)
+aliases = torch.nn.Module()
+aliases.a = shared
+aliases.b = shared
+aliases.nested = torch.nn.Sequential(shared)
+aliases = mft.convert(aliases)
+check(
+    isinstance(aliases.a, mft.Linear)
+    and aliases.a is aliases.b
+    and aliases.a is aliases.nested[0],
+    "convert preserves shared layers",
+)
 check(
     refuses(
         lambda: mft.Linear.from_linear(torch.nn.Linear(K, 8, bias=True), 4, 8)(

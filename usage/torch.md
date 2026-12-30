@@ -109,6 +109,10 @@ What an `Acts` tensor supports:
 
 Every other operation raises `NotImplementedError`: there is no silent trip through float. This includes adding or multiplying a scalar or a float tensor, subtraction, `torch.add(a, b, alpha=...)`, `relu`, `sum`, `mm`, `transpose`, `stack`, `flatten` (it merges the last dimension) and `torch.equal`. Cast with `.to(torch.float32)` first when a float operation is wanted.
 
+Row indices can be negative; an index outside the tensor raises `IndexError`.
+Slice bounds follow Python rules, including negative and out-of-range bounds.
+An empty slice has zero rows and can be cast to float.
+
 ## Product
 
 ```
@@ -172,6 +176,11 @@ mft.Linear.from_linear(linear, width=4, block=16, activations=16)
 
 `Linear.from_linear(linear, width, block, activations)` encodes the weight of a `torch.nn.Linear` (on the device of the weight) as BSMF of `width` bits with blocks of `block` and returns a layer with MF-A activations of `activations` bits. The bias is carried over.
 
+Layers can be created inside `torch.inference_mode()`. Their weights are read
+again on each call because inference tensors have no version counter.
+`load_state_dict` invalidates cached weights both when copying buffers and
+when replacing them with `assign=True`.
+
 | member | meaning |
 |---|---|
 | `in_features`, `out_features`, `width`, `kx`, `ko` | the sizes, the activation width and the calibration (`None` until set) |
@@ -224,6 +233,10 @@ Replaces in place every `torch.nn.Linear` of `module` (nested modules included) 
 - A layer is replaced only if `in_features` is a multiple of `block` and of 32. Other layers stay as they are.
 - `skip(name, linear)` is called for each eligible layer of the nested modules with its dotted name and returns `True` to keep it; it is not applied when `module` itself is the layer.
 - The weights are encoded on the device of each layer's weight.
+
+Shared modules keep one replacement: all attributes that referenced the same
+linear layer reference the same converted layer. For a shared layer, `skip` is
+evaluated once, using its first path in module registration order.
 
 ```python
 model = torch.nn.Sequential(torch.nn.Linear(128, 64), torch.nn.ReLU(), torch.nn.Linear(64, 32))

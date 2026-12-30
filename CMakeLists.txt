@@ -5,7 +5,7 @@
 #   cmake --build --preset release --target check                       the tests whose inputs changed since their last run; ctest --preset release: all of them
 # Options: MF_WEIGHTS / MF_ACTS (the formats with kernels), MF_CUDA, MF_NATIVE, MF_BUILD_TESTS, MF_BUILD_BENCH, MF_MUTATE, MF_SANITIZE (tests/README.md).
 cmake_minimum_required(VERSION 3.24)
-project(mf VERSION 3.0.0 DESCRIPTION "MultiFloat: number formats whose values are small integers, and exact integer kernels for them" LANGUAGES CXX)
+project(mf VERSION 3.0.1 DESCRIPTION "MultiFloat: number formats whose values are small integers, and exact integer kernels for them" LANGUAGES CXX)
 
 set(MF_WEIGHTS "all" CACHE STRING "the BSMF formats with kernels: all, none (the MF weights without blocks only), or a list such as bsmf4_b16;bsmf8_b32")
 set(MF_ACTS "all" CACHE STRING "the activation formats with kernels: all, or mf8a and / or mf16a")
@@ -227,6 +227,18 @@ foreach(t mf mf_shared)
   endif()
 endforeach()
 set_target_properties(mf_shared PROPERTIES EXPORT_NAME shared)
+if(SKBUILD AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+  # A wheel carries its C++ runtime, independent of the host's libstdc++.
+  # nvcc can add library paths from a different GCC host compiler.
+  execute_process(COMMAND ${CMAKE_CXX_COMPILER} -print-file-name=libstdc++.a
+    OUTPUT_VARIABLE MF_CXX_RUNTIME OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+  if(NOT EXISTS "${MF_CXX_RUNTIME}")
+    message(FATAL_ERROR "MF wheels need libstdc++.a from the C++ compiler")
+  endif()
+  set_target_properties(mf_shared PROPERTIES LINKER_LANGUAGE CXX)
+  target_link_libraries(mf_shared PRIVATE "${MF_CXX_RUNTIME}")
+  target_link_options(mf_shared PRIVATE -static-libstdc++ -static-libgcc LINKER:--no-undefined)
+endif()
 set_target_properties(mf_core PROPERTIES EXPORT_NAME core)
 add_library(mf::mf ALIAS mf)
 add_library(mf::shared ALIAS mf_shared)

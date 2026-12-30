@@ -25,7 +25,7 @@ endfunction()
 
 # mf_check(<name> COMMAND <command...> DEPENDS <targets and files...> [ENV <NAME=VALUE...>] [WILL_FAIL]): a test of ctest, and a step of the target `check`, which runs
 # the command again only when one of its dependencies changed since its last successful run (a stamp file). WILL_FAIL: the command must fail (mutation runs).
-# The steps of `check` run in parallel like any build step (the output of a step appears when it ends), and so do the tests of ctest (the presets run them with -j);
+# The steps of `check` run in parallel like any build step (the output of a step appears when it ends); ctest -j can also run tests in parallel.
 # inside a test the cases run in parallel too (tests/support/harness.hpp, harness.py).
 # mf_check_target(): the target `check` over every mf_check of the directory (the stamps are outputs of custom commands, which a target sees in its own directory only).
 function(mf_check_target)

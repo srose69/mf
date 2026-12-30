@@ -241,6 +241,9 @@ std::vector<uint8_t> EncodeBsmf(const double* W, size_t rows, size_t cols,
   double scale[256];
   for (int i = 0; i < 256; ++i) scale[i] = double(kQ.q[i]);
   const float t = float(rmax / scale[255]);
+  if (!(t > 0) || !std::isfinite(t))
+    throw std::invalid_argument(
+        "BSMF tensor scale is outside the positive finite float32 range");
   const double t64 = double(t);
   std::vector<uint8_t> crow(rows);
   std::vector<double> Rhat(rows);

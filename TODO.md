@@ -11,13 +11,8 @@ device, kernel and thread count ([usage/formats.md](usage/formats.md#determinism
   Q and the MF weights ([MFW](usage/formats.md#mf-weights-without-blocks-mfw))
   run on the 64 x 64 GEMM tile at every number of activation rows, which is
   under-filled for 1 to 8 tokens. The result is the same; the speed at a small
-  batch is lower than it could be. Measured on a GTX 1080 (`bench_cuda`, M =
-  14336, K = 4096, MF8-A activations, MF16-A output): MF4 weights without blocks
-  take 1.52 ms at 1 or 8 tokens against 0.24 and 0.38 ms for BSMF4 with blocks
-  of 16 (read: 19 GB/s of the weights against 132 GB/s; peak 320 GB/s); with
-  MF16-A activations 2.77 ms against 0.19 ms. At 512 tokens the tile is on
-  par or faster (10.8 ms against 11.9 ms, 30.1 against 31.8 ms with MF16-A). MF8
-  weights: 2.31 ms against 0.97 ms at 1 token.
+  batch is lower than it could be. Performance measurements need saved raw
+  output from `bench_cuda`, together with the build and device configuration.
 - **Quantizers and conversions of `mf_tensor` on a device.** `mf_tensor_from_values`,
   `mf_tensor_to_values` and `mf_tensor_requantize` run on the CPU. A tensor is made
   on the host and copied to the device by its first product. Activations are
@@ -101,7 +96,8 @@ different.
 - **Operating systems.** The build is tested on Linux only. Windows and macOS
   need the 128-bit integer type and the CUDA host compiler to be checked, and the
   presets name `g++-14`.
-- **Prebuilt wheels** (`manylinux`, with and without CUDA) and a conda package.
+- **CPU-only wheels** and a conda package. The Linux x86-64 `manylinux` wheel
+  with CUDA kernels is available as `multifloat` on PyPI.
 - **A release check on a machine without AVX2**, to see the scalar path run the
   whole suite.
 

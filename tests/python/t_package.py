@@ -173,6 +173,41 @@ try:
     check(False, "a 1-D array was accepted")
 except ValueError:
     check(True, "")
+for bad in (
+    lambda: mf.Weights.encode(np.ones((1, 32)), width=4.9),
+    lambda: mf.Weights.encode(np.ones((1, 32)), block=16.9),
+    lambda: mf.Weights.encode(
+        np.ones((1, 32)), profile="q", steps=[1, 2, 3, 263]
+    ),
+    lambda: mf.Weights.encode(
+        np.ones((1, 32)), profile="q", steps=[1, 2, 3, 1.5]
+    ),
+    lambda: mf.Acts.encode(np.ones((1, 32)), kx=2**32 - 4),
+    lambda: mf.Acts.encode(np.ones((1, 32)), kx=-4.5),
+    lambda: mf.gemm(w, mf.Acts.encode(np.ones((1, 32))), ko=2**32 + 1),
+):
+    try:
+        bad()
+        check(False, "an invalid numeric argument was accepted")
+    except (TypeError, ValueError):
+        check(True, "")
+for width in (8, 16):
+    data = bytearray(mf.Acts.encode(np.ones((1, 32)), width).to_bytes())
+    data[16 + 32 * (width // 8)] |= 128
+    try:
+        mf.Acts.from_bytes(data)
+        check(False, "reserved scale bit was accepted")
+    except mf.MFError as e:
+        check(e.status == mf._capi.ERROR_FORMAT, "invalid scale byte status")
+for value in (1e-40, 1e100):
+    try:
+        mf.Weights.encode(np.full((1, 32), value, dtype=np.float64))
+        check(False, "an unrepresentable tensor scale was accepted")
+    except mf.MFError as e:
+        check(
+            e.status == mf._capi.ERROR_ARGUMENT and "scale" in str(e),
+            "unrepresentable tensor scale status",
+        )
 print(
     f"package: {cases} checks, {'OK' if not fails else 'FAILED'} "
     f"({fails} failures)"

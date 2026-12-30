@@ -112,6 +112,10 @@ inline ActView ParseAct(const uint8_t* d, size_t size) {
   }
   v.codes = d + 16;
   v.scale = d + 16 + code_bytes;
+  for (size_t r = 0; r < v.rows; ++r)
+    for (size_t b = 0; b < v.cols / 32; ++b)
+      if ((v.scale[r * v.sstride + b] & 128u) != 0)
+        throw std::invalid_argument("activation scale byte has reserved bit 7");
   return v;
 }
 

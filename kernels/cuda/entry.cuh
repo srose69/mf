@@ -163,6 +163,8 @@ void ForEachPiece(const Args& args, size_t tokens, uint64_t limit,
                   const Piece& piece) {
   const size_t rows = args.rows;
   size_t weight_piece = PieceRows(limit, args.element_stride, kRowSlack);
+  // GEMM maps tiles of 64 weight rows to grid.y (at most 65535).
+  weight_piece = std::min(weight_piece, size_t{65535} * 64);
   size_t token_piece = std::min(PieceRows(limit, args.cols),
                                 PieceRows(limit, args.act_scale_stride));
   if (args.out_scales == nullptr || args.exact_hi != nullptr) {

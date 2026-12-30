@@ -21,7 +21,7 @@ dynamic = ["version"]
 description = "MultiFloat (MF, BSMF): integer number formats for low-precision inference and exact integer kernels for them"
 readme = "README.md"
 license = "AGPL-3.0-only OR LicenseRef-MF-Commercial"
-license-files = ["LICENSE", "NOTICE", "COMMERCIAL.md", "LICENSES/*"]
+license-files = ["LICENSE", "NOTICE", "COMMERCIAL.md", "LICENSE-EXCEPTIONS", "LICENSES/*"]
 authors = [{ name = "Ivan K. (Simple Rose)" }]
 requires-python = ">=3.9"
 dependencies = ["numpy>=1.22"]
@@ -47,7 +47,7 @@ wheel.packages = ["python/mf"]
 wheel.py-api = "py3"
 cmake.build-type = "Release"
 cmake.version = ">=3.24"
-sdist.include = ["/include", "/kernels", "/src", "/cmake", "/python", "/LICENSE", "/LICENSES", "/COMMERCIAL.md", "/NOTICE"]
+sdist.include = ["/include", "/kernels", "/src", "/cmake", "/python", "/LICENSE", "/LICENSES", "/LICENSE-EXCEPTIONS", "/COMMERCIAL.md", "/NOTICE"]
 sdist.exclude = ["/old", "/docs", "/build", "/assets", "/bench", "/helpers", "/tools", "/examples", "/tests"]
 
 [tool.scikit-build.cmake.define]

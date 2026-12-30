@@ -122,7 +122,8 @@ struct BsmfGeometry {
   [[nodiscard]] uint8_t ReadRel(const uint8_t* rel, size_t row,
                                 size_t block) const {
     size_t shift = 0;
-    return uint8_t((*RelByte(rel, row, block, &shift) >> shift) & 15u);
+    const uint8_t* p = RelByte(rel, row, block, &shift);
+    return uint8_t((*p >> shift) & 15u);
   }
 
   // Sets the relative code of block `block` of row `row` in `rel`.

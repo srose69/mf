@@ -48,8 +48,13 @@ lines = (
     if os.access(src, os.X_OK) and not src.endswith(".txt")
     else open(src).read().splitlines()
 )
+seen = set()
 for line in lines:
     f, c, neg, I, h = map(int, line.split())
+    if not 0 <= f < len(W) or not 0 <= c < 2 ** W[f] or (f, c) in seen:
+        print("invalid or duplicate code", f, c)
+        sys.exit(1)
+    seen.add((f, c))
     m = c & (2 ** (W[f] - 1) - 1)
     s = c >> (W[f] - 1)
     K = K_of(f, m)
@@ -59,4 +64,7 @@ for line in lines:
     if not ok and bad < 10:
         print("mismatch", f, hex(c), I, K, h)
 print(f"{n} codes compared, {bad} mismatches")
-sys.exit(bad != 0)
+expected = sum(2**w for w in W)
+if n != expected:
+    print(f"incomplete dump: expected {expected} codes")
+sys.exit(bad != 0 or n != expected)

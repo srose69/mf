@@ -15,6 +15,7 @@ integer kernels for them (the Python interface of libmf).
 
 mf.torch.Linear and mf.torch.quantize put the kernels into PyTorch models."""
 import ctypes
+import operator
 
 import numpy as np
 
@@ -49,6 +50,13 @@ __all__ = [
     "suggest_ko",
 ]
 _OUTPUTS = {"mf16": OUT_MF16, "mf16a": OUT_MF16A}
+
+
+def _integer(value, name, low=-(2**31), high=2**31 - 1):
+    value = operator.index(value)
+    if not low <= value <= high:
+        raise ValueError(f"{name}: integer in [{low}, {high}] required")
+    return value
 
 
 def has_cuda():
@@ -117,6 +125,10 @@ class Weights(_Tensor):
         "u" (the lattice of profile U) or "q" (the encoder fits the lattice to
         the weights). steps: the table of steps of profile Q, one byte per
         range, instead of the fitted one."""
+        width = _integer(width, "width")
+        block = _integer(block, "block")
+        if steps is not None:
+            steps = [_integer(s, "step", 0, 255) for s in steps]
         if device not in ("cpu", "cuda"):
             raise ValueError("Weights.encode: device is 'cpu' or 'cuda'")
         if profile not in ("u", "q"):
@@ -212,6 +224,9 @@ class Acts(_Tensor):
         """MF8-A (width 8) or MF16-A (width 16), cols % 32 == 0. kx None: the
         exponent that puts the smallest nonzero block at the scale byte 0. A
         given kx encodes every row the same in every batch."""
+        width = _integer(width, "width")
+        if kx is not None:
+            kx = _integer(kx, "kx", -32768, 32767)
         if width not in (8, 16):
             raise ValueError("Acts.encode: width is 8 (MF8-A) or 16 (MF16-A)")
         a = _array(x, "Acts.encode")
@@ -330,6 +345,7 @@ def gemm(
     M, N = w.rows, x.rows
     if ko is None:
         ko = suggest_ko(w, x, output)
+    ko = _integer(ko, "ko", -32768, 32767)
     a = output == "mf16a"
     codes = np.zeros((N, lib.mf_mf16a_ystride(M)) if a else (M, N), np.uint16)
     scales = np.zeros((N, lib.mf_mf16a_sstride(M)), np.uint8) if a else None

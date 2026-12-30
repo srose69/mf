@@ -31,14 +31,19 @@
 #endif
 
 #ifdef __cplusplus
+#define MF_ENUM_BASE(type) : type
 extern "C" {
+#else
+#define MF_ENUM_BASE(type)
 #endif
 
 // NOLINTBEGIN(modernize-use-using, performance-enum-size): a C header; its type
 // names are typedefs and its enums have the size of an int (the ABI).
 
 // The result of a call.
-typedef enum mf_status {
+// Fixed underlying types let the C++ implementation validate every integer
+// supplied by a C caller, including values outside the named enumerators.
+typedef enum mf_status MF_ENUM_BASE(unsigned int) {
   MF_OK = 0,
   // An invalid argument: a null pointer, a shape the call does not take, a
   // value outside its range.
@@ -53,7 +58,7 @@ typedef enum mf_status {
   MF_ERROR_INTERNAL = 6
 } mf_status;
 
-// Returns the version of the library, "3.0.0".
+// Returns the version of the library, "3.0.1".
 MF_API const char* mf_version(void);
 
 // Returns the message of the last failed call of this thread, "" if none.
@@ -72,10 +77,16 @@ typedef struct mf_weights mf_weights;
 // read MF_LAYOUT_DWORD and the CUDA kernels MF_LAYOUT_LANE; a tensor in the
 // other layout is permuted on upload to a device and runs on the scalar CPU
 // kernel.
-typedef enum mf_layout { MF_LAYOUT_LANE = 0, MF_LAYOUT_DWORD = 1 } mf_layout;
+typedef enum mf_layout MF_ENUM_BASE(unsigned int) {
+  MF_LAYOUT_LANE = 0,
+  MF_LAYOUT_DWORD = 1
+} mf_layout;
 
 // The lattice of the elements: U needs no table, Q has a table of steps.
-typedef enum mf_profile { MF_PROFILE_U = 0, MF_PROFILE_Q = 1 } mf_profile;
+typedef enum mf_profile MF_ENUM_BASE(unsigned int) {
+  MF_PROFILE_U = 0,
+  MF_PROFILE_Q = 1
+} mf_profile;
 
 typedef struct mf_weights_info {
   int width, block, q;
@@ -121,7 +132,7 @@ MF_API void mf_weights_free(mf_weights* w);
 
 typedef struct mf_acts mf_acts;
 
-typedef enum mf_acts_format {
+typedef enum mf_acts_format MF_ENUM_BASE(unsigned int) {
   MF_ACTS_MF8A = 0,
   MF_ACTS_MF16A = 1
 } mf_acts_format;
@@ -158,15 +169,18 @@ MF_API void mf_acts_free(mf_acts* x);
 // ---------------------------------------------------------------------------
 // The product
 
-typedef enum mf_output_format {
+typedef enum mf_output_format MF_ENUM_BASE(unsigned int) {
   MF_OUT_MF16 = 0,
   MF_OUT_MF16A = 1
 } mf_output_format;
 
-typedef enum mf_device { MF_DEVICE_CPU = 0, MF_DEVICE_CUDA = 1 } mf_device;
+typedef enum mf_device MF_ENUM_BASE(unsigned int) {
+  MF_DEVICE_CPU = 0,
+  MF_DEVICE_CUDA = 1
+} mf_device;
 
 // MF_KERNEL_REFERENCE is the scalar CPU kernel.
-typedef enum mf_kernel {
+typedef enum mf_kernel MF_ENUM_BASE(unsigned int) {
   MF_KERNEL_AUTO = 0,
   MF_KERNEL_REFERENCE = 1
 } mf_kernel;
@@ -220,7 +234,11 @@ MF_API int mf_suggest_ko(const mf_weights* w, const mf_acts* x,
 // without a trip through the host. The conversions to and from floating-point
 // types are casts, as between any two types.
 
-typedef enum mf_dtype { MF_F32 = 0, MF_F16 = 1, MF_BF16 = 2 } mf_dtype;
+typedef enum mf_dtype MF_ENUM_BASE(unsigned int) {
+  MF_F32 = 0,
+  MF_F16 = 1,
+  MF_BF16 = 2
+} mf_dtype;
 
 // An exponent that the call chooses from the data. The call then reads a result
 // back and waits for its stream.
@@ -294,7 +312,7 @@ MF_API mf_status mf_mul(const mf_acts_ref* a, const mf_acts_ref* b,
 typedef struct mf_tensor mf_tensor;
 
 // The element format of a tensor.
-typedef enum mf_format {
+typedef enum mf_format MF_ENUM_BASE(int) {
   MF_FORMAT_SAME = -1,  // The format of the first operand (mf_tensor_gemm).
   MF_FORMAT_MF4Q = 0,
   MF_FORMAT_MF4U = 1,
@@ -445,5 +463,6 @@ MF_API mf_status mf_rel_table(int q, int32_t* table);
 #ifdef __cplusplus
 }
 #endif
+#undef MF_ENUM_BASE
 
 #endif  // MF_MF_H_

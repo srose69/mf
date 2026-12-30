@@ -312,8 +312,8 @@ mf_status mf_weights_get_info(const mf_weights* w, mf_weights_info* info) {
         v.rows,
         v.cols,
         v.t,
-        v.layout == mf::Layout::kDword ? MF_LAYOUT_DWORD : MF_LAYOUT_LANE,
-        v.profile == mf::Profile::kQ ? MF_PROFILE_Q : MF_PROFILE_U};
+        int(v.layout == mf::Layout::kDword ? MF_LAYOUT_DWORD : MF_LAYOUT_LANE),
+        int(v.profile == mf::Profile::kQ ? MF_PROFILE_Q : MF_PROFILE_U)};
   });
 }
 mf_status mf_weights_decode(const mf_weights* w, float* out) {

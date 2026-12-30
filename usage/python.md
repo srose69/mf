@@ -32,7 +32,7 @@ If none is found, `import mf` raises `OSError`. A path in `MF_LIBRARY` that cann
 | `mf.suggest_ko` | an output scale under which no output saturates |
 | `mf.has_cuda` | whether the library can use a CUDA device |
 | `mf.MFError` | the exception of a failed call of the library |
-| `mf.__version__` | the version string of the library, for example `3.0.0` |
+| `mf.__version__` | the version string of the library, for example `3.0.1` |
 | `mf.torch`, `mf.ops` | the PyTorch integration ([torch.md](torch.md)); they are imported on request and need PyTorch |
 
 ## Quick start
@@ -75,6 +75,8 @@ The input:
 - A PyTorch tensor (any device) is detached, copied to the host and used if it is float32 or float64; other dtypes go through `.float()`.
 - The array must have exactly 2 dimensions. A non-contiguous array is copied.
 - `rows` is any number from 1; `cols` is at most `2^20`. NaN and infinity are rejected.
+- A tensor scale outside the positive finite float32 range raises `MFError`
+  (status 1); it is never silently rounded to zero.
 
 Returns an `mf.Weights` object that owns a copy of the encoded bytes.
 
@@ -131,7 +133,7 @@ mf.Acts.encode(x, width=8, kx=None)
 | `width` | 8 (MF8-A) or 16 (MF16-A) |
 | `kx` | the exponent of the tensor. `None`: the exponent that puts the smallest nonzero block at scale byte 0 (computed from the whole array). An integer: that exponent, and a row encodes to the same bytes in every batch; the input is first converted to float32 |
 
-`kx` is a signed 16-bit integer; a value outside the range raises `MFError`. The exponent that was chosen or given is the property `kx`. An all-zero array gets `kx = 0`.
+`kx` is a signed 16-bit integer; a value outside the range raises `ValueError`. The exponent that was chosen or given is the property `kx`. An all-zero array gets `kx = 0`.
 
 Properties: `width` (8 or 16), `rows`, `cols`, `shape`, `kx`, `info` (a structure with `rows`, `cols`, `kx`, `width`). Methods: `decode()` (a `rows x cols` float32 array, exact), `to_bytes()`, `Acts.from_bytes(data)`, with the same copy and pickle behavior as `Weights`.
 
@@ -252,6 +254,9 @@ Every failed call of the library raises `mf.MFError`, a subclass of `RuntimeErro
 
 The Python code raises `ValueError` before it calls the library for:
 
+- integer arguments outside their representation: `width` and `block` are
+  signed 32-bit integers, steps are bytes (0 to 255), `kx` and `ko` are signed
+  16-bit integers. A non-integer argument, including a float, raises `TypeError`;
 - an array that is not 2-D (`Weights.encode`, `Acts.encode`);
 - `device` other than `"cpu"` or `"cuda"` in `Weights.encode`;
 - `profile` other than `"u"` or `"q"`, or `steps` with profile `"u"`, or `steps` of a length other than 4, 8 or 16 for the width;

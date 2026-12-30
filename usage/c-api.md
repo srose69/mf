@@ -64,7 +64,7 @@ program that uses `libm` links it itself.
 
 | Function | Returns |
 |---|---|
-| `const char* mf_version(void)` | the version of the library as a string, `"3.0.0"`; the pointer is static |
+| `const char* mf_version(void)` | the version of the library as a string, `"3.0.1"`; the pointer is static |
 | `int mf_has_cuda(void)` | 1 if the library contains the CUDA kernels and at least one visible device has compute capability 6.1 or newer, otherwise 0 |
 
 `mf_has_cuda` honours `CUDA_VISIBLE_DEVICES`. It does not say which device the

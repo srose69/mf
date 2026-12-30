@@ -1,5 +1,20 @@
 # Changelog
 
+## 3.0.1
+
+- PyTorch: normalize row slices, including negative bounds and empty results;
+  invalidate cached weights on buffer replacement and handle inference tensors;
+  preserve shared linear layers during conversion.
+- Sequence the relative-code read before its shift, and use fixed C++ enum
+  underlying types at the C API boundary so invalid C arguments can be checked.
+- Reject reserved activation scale bits, unrepresentable BSMF tensor scales and
+  Python integer arguments that would be truncated by ctypes.
+- Require a complete, unique code dump in the independent decoder crosscheck.
+- Cap CUDA weight pieces at the GEMM grid.y limit.
+- Run PyTorch tests in CI and preload the runtime for Python tests under ASan.
+- Include LICENSE-EXCEPTIONS with the packaged license files.
+- Link the GCC C++ runtime into Linux wheels so they load on older systems.
+
 ## 3.0.0
 
 License
