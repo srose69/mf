@@ -7,8 +7,11 @@ Weights     BSMF4 with blocks of 8: 4.5 bits per weight.
 Inputs      MF16-A: MF16 codes with a scale byte per block of 32 values.
 Product     exact integer accumulation, one rounding to MF16-A.
 
-Usage (the repository root, after `cmake --preset release` and a build, or
-after `pip install .`):
+Usage (after `pip install multifloat`):
+
+    python3 examples/quickstart.py
+
+or from the repository root, after `cmake --preset release` and a build:
 
     PYTHONPATH=python python3 examples/quickstart.py
 """

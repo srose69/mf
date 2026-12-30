@@ -7,11 +7,11 @@ Related pages: [formats.md](formats.md) (the formats, layouts and bytes), [torch
 ## Install
 
 ```
-pip install .              # the package mf with libmf inside
-pip install ".[torch]"     # with the PyTorch integration (torch >= 2.4)
+pip install multifloat             # the package mf with libmf inside
+pip install "multifloat[torch]"    # with the PyTorch integration (torch >= 2.4)
 ```
 
-The package needs Python 3.9 or newer and NumPy 1.22 or newer. The wheel contains the CPU kernels (AVX2, selected at run time) and, when `nvcc` is found at build time, the CUDA kernels for compute capability 6.1 and newer. See [build.md](build.md) for the build options.
+The distribution is called `multifloat`; the module is `mf` (`import mf`). The package needs Python 3.9 or newer and NumPy 1.22 or newer. The wheel for Linux x86-64 (`manylinux`) contains the CPU kernels (AVX2, selected at run time) and the CUDA kernels for compute capability 6.1 and newer (the NVIDIA driver is needed, not the toolkit). On other platforms pip builds the package from the source, with the CUDA kernels when `nvcc` is found; `pip install .` in a checkout does the same. See [build.md](build.md) for the build options.
 
 `libmf` is looked up in this order:
 

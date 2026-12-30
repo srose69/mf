@@ -67,13 +67,17 @@ layer.
 ## Quick start
 
 ```
-pip install .              # the package mf, libmf inside
-pip install ".[torch]"     # with the PyTorch integration
+pip install multifloat               # the package mf, libmf inside
+pip install "multifloat[torch]"      # with the PyTorch integration
 ```
 
 The package installs as `multifloat` and imports as `mf` (Python 3.9 or newer,
-NumPy). The wheel holds the CPU kernels of every format (AVX2 and FMA, checked
-at run time) and, if `nvcc` is found at build time, the CUDA kernels.
+NumPy). The wheel for Linux x86-64 (`manylinux`) holds the CPU kernels of every
+format (AVX2 and FMA, checked at run time) and the CUDA kernels (sm_61, and the
+PTX for newer devices; it needs the NVIDIA driver, not the toolkit). On any
+other platform pip builds the package from the source (`pip install .` from a
+checkout does the same): a C++23 compiler and CMake are needed, and the CUDA
+kernels are built if `nvcc` is found.
 
 ```python
 import numpy as np

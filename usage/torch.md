@@ -5,7 +5,7 @@
 Related pages: [formats.md](formats.md) (the formats), [python.md](python.md) (the package `mf` without PyTorch), [c-api.md](c-api.md), [cpp.md](cpp.md), [cuda.md](cuda.md), [build.md](build.md).
 
 ```
-pip install ".[torch]"        # torch >= 2.4
+pip install "multifloat[torch]"        # torch >= 2.4
 ```
 
 ```python

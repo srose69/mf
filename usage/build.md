@@ -194,10 +194,16 @@ The package `multifloat` (import name `mf`) builds libmf with scikit-build-core
 and places `libmf.so` beside the Python files.
 
 ```
-pip install .                    # CPU kernels, and CUDA kernels if nvcc is found
+pip install multifloat           # the wheel from PyPI (Linux x86-64, CPU and CUDA kernels)
+pip install .                    # from a checkout: CPU kernels, and CUDA kernels if nvcc is found
 pip install ".[torch]"           # with mf.torch
 pip install ".[test]"            # with pytest
 ```
+
+The wheel on PyPI is built in the `manylinux_2_28` image with GCC 14 and CUDA
+12.0 and repaired with `auditwheel` (it carries its own `libgomp`), so it runs
+on Linux distributions with glibc 2.28 or newer. The sdist builds the package
+on the machine that installs it.
 
 Requirements: Python 3.9 or newer, NumPy 1.22 or newer (installed by pip), CMake
 3.24 or newer and a C++ compiler (pip installs `scikit-build-core` and, if
