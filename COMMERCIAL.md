@@ -27,6 +27,13 @@ Open an issue on [github.com/srose69/mf](https://github.com/srose69/mf) titled
 "Commercial license" and say what the product is; the details are then arranged
 privately.
 
+## A project under another open source license
+
+If your project is under the MIT, BSD, Apache-2.0 or another open source
+license and the AGPL gets in the way, you do not need a commercial license:
+open an issue titled "License exception: <project>". The exceptions that are
+granted are recorded in [LICENSE-EXCEPTIONS](LICENSE-EXCEPTIONS).
+
 ## Earlier versions
 
 The versions up to 2.0.0 (tags `v1.0` and `v2.0.0`) were released under the

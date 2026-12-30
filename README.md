@@ -5,6 +5,11 @@
 ![C++17](https://img.shields.io/badge/C%2B%2B-17-blue)
 ![CUDA sm_61+](https://img.shields.io/badge/CUDA-sm__61%2B-76b900)
 
+> **License:** AGPL-3.0 or a commercial license. A project under MIT, BSD or
+> another permissive license that uses MF would have to be offered under the AGPL
+> as a whole; if that is a problem, open an issue and ask for an exception
+> ([LICENSE-EXCEPTIONS](LICENSE-EXCEPTIONS), [License](#license)).
+
 A floating-point-grade number format whose whole datapath is int8.
 
 MF is a family of number formats whose values are small integers on a
@@ -321,3 +326,10 @@ Two licenses, your choice:
 Every source file carries the SPDX expression `AGPL-3.0-only OR
 LicenseRef-MF-Commercial`. The versions up to 2.0.0 were released under Apache
 License 2.0 with the LLVM exception and stay under it. See `NOTICE`.
+
+**If your project is under MIT, BSD, Apache-2.0 or another permissive license,**
+note that the AGPL applies to a program that includes or links the library as a
+whole: it would have to be offered under the AGPL. That is not meant to keep
+open-source projects out. If it gets in your way, **just open an issue** titled
+"License exception: <project>"; the exceptions that are granted are listed in
+[LICENSE-EXCEPTIONS](LICENSE-EXCEPTIONS).

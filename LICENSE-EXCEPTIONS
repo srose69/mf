@@ -1,0 +1,32 @@
+License exceptions
+==================
+
+MultiFloat (MF) is licensed under the GNU AGPLv3 (AGPL-3.0-only, the file
+LICENSE) or under a commercial license (COMMERCIAL.md).
+
+If the AGPL does not fit your project, ask for an exception. This applies, for
+example, to a project under the MIT, BSD or Apache-2.0 license that uses MF as a
+library and would otherwise have to be offered under the AGPL as a whole.
+
+How to ask: open an issue on https://github.com/srose69/mf titled
+"License exception: <project>". Say what the project is, under which license it
+is published, and how it uses MF (which part, linked or copied, which versions).
+
+The copyright holder, Ivan K. (Simple Rose), decides each request on its own.
+An exception is a grant for the project named in it, with the terms written
+there; it does not change the license of anyone else. Every granted exception is
+recorded below, with a link to the issue.
+
+Granted exceptions
+------------------
+
+None yet.
+
+Format of an entry
+------------------
+
+    Project:   name and URL of the project
+    Granted:   date
+    Covers:    the versions of MF and the way it is used
+    Terms:     what the project may do, and what it must keep (a notice, a link)
+    Issue:     URL of the issue
