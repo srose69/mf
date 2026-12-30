@@ -1,0 +1,10 @@
+MF commercial license (LicenseRef-MF-Commercial)
+
+Copyright 2026 Ivan K. (Simple Rose)
+
+This license is a written agreement between the licensee and the copyright
+holder, Ivan K. (Simple Rose). Its terms are those of that agreement. Without
+such an agreement this identifier grants no rights, and the code is licensed
+under AGPL-3.0-only (the file LICENSE).
+
+See COMMERCIAL.md.

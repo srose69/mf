@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-MF-Commercial
+// Copyright 2026 Ivan K. (Simple Rose)
+// MF | the formats and architectures of this build of the library (written by CMake, see config.hpp).
+#ifndef MF_BUILD_CONFIG_HPP
+#define MF_BUILD_CONFIG_HPP
+// X(width, block) for every BSMF format with kernels; empty for MF_WEIGHTS=none.
+#define MF_BUILT_WEIGHTS(X) @MF_BUILT_WEIGHTS_LIST@
+#define MF_BUILT_MF8A @MF_BUILT_MF8A@
+#define MF_BUILT_MF16A @MF_BUILT_MF16A@
+#define MF_BUILT_INTEL @MF_BUILT_INTEL@
+#define MF_BUILT_CUDA @MF_BUILT_CUDA@
+#endif // MF_BUILD_CONFIG_HPP

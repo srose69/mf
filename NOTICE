@@ -3,5 +3,10 @@ Copyright 2026 Ivan K. (Simple Rose)
 
 This product includes software developed by Ivan K. (Simple Rose).
 
-The Python implementation of the llama.cpp quantizers Q4_K and Q8_K (paper/scripts/ggml_quants.py) follows the
-algorithms of llama.cpp / ggml (https://github.com/ggml-org/llama.cpp, MIT License, Copyright (c) 2023-2026 The ggml authors).
+The software is licensed under the GNU Affero General Public License,
+version 3 (LICENSE), or under a commercial license (COMMERCIAL.md).
+
+docs/styleguide.txt is a copy of the Google C++ Style Guide
+(https://google.github.io/styleguide/cppguide.html), Copyright Google, licensed
+under CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/). It is
+documentation of the coding style and is not part of the library.

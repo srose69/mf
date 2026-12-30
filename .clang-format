@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-MF-Commercial
+# Copyright 2026 Ivan K. (Simple Rose)
+#
+# Google C++ style (docs/styleguide.txt), 80 columns.
+BasedOnStyle: Google
+ColumnLimit: 80
+AttributeMacros: ['MF_DEVICE', '__device__', '__host__', '__global__',
+                  '__shared__', '__forceinline__', '__launch_bounds__']
+StatementMacros: ['MF_UNROLL', 'MF_NO_UNROLL']

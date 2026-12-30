@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-MF-Commercial
+# Copyright 2026 Ivan K. (Simple Rose)
+# cmake -DMF_CMD=<command, arguments separated by |> -DMF_NAME=<name> -P expect_fail.cmake: succeeds if the command fails (a mutation the test catches).
+string(REPLACE "|" ";" cmd "${MF_CMD}")
+execute_process(COMMAND ${cmd} RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+string(REGEX MATCHALL "[^\n]*\n" lines "${out}")
+list(LENGTH lines n)
+if(n GREATER 6)
+  math(EXPR first "${n} - 6")
+  list(SUBLIST lines ${first} 6 lines)
+endif()
+string(JOIN "" tail ${lines})
+message("${tail}")
+if(rc EQUAL 0)
+  message(FATAL_ERROR "${MF_NAME}: the test passed, the mutation was not caught")
+endif()
+message("${MF_NAME}: the test failed (${rc}), the mutation is caught")

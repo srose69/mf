@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-MF-Commercial
+# Copyright 2026 Ivan K. (Simple Rose)
+# The tests and the benchmarks: the checks of the repository (../.clang-tidy), and
+#   fixed seeds (cert-msc32-c, cert-msc51-cpp)    every run of a test sees the same data
+#   printf-style reports (vararg)                  the failures are printed with printf formats (support/harness.hpp)
+#   exception escape                               an exception that leaves main ends the process: the test fails
+InheritParentConfig: true
+Checks: >
+  -cert-msc32-c,
+  -cert-msc51-cpp,
+  -cppcoreguidelines-pro-type-vararg,
+  -cert-dcl50-cpp,
+  -bugprone-exception-escape

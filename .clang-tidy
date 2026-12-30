@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-MF-Commercial
+# Copyright 2026 Ivan K. (Simple Rose)
+# clang-tidy of the library, the kernels, the tests and the benchmarks (tools/lint.sh). Every family of checks is on; a check is off only where it contradicts a
+# deliberate property of the code:
+#   magic numbers                     the constants are those of the formats (lattice integers, bounds, knees); each is named where it is defined
+#   pointer arithmetic, C arrays,     the kernels walk packed byte layouts, register tiles and lookup tables of fixed size
+#     constant array index, decay
+#   reinterpret_cast                  the byte layouts are read as wider words (16-byte loads, SIMD registers)
+#   SIMD intrinsics                   the x86 kernels are written with intrinsics
+#   macros                            build configuration for #if (MF_BUILT_*, MF_MUTATE_*) and the table of the built formats (MF_BUILT_WEIGHTS)
+#   use-auto                          the types are written out: they name the integer widths and the formats
+#   nested conditionals               the constants of the formats are chains of conditionals, one format per alternative
+#   trailing return types, identifier length, braces around single statements, one declaration per statement, cognitive complexity: the style of the code base
+#   non-private members               the views and the kernel arguments are plain aggregates
+#   init-variables                    registers and accumulators are assigned before use on every path (the analyzer checks reads of uninitialized values)
+#   implicit bool conversion          pointers and masks are tested as conditions
+#   recursion                         the pairwise sum is recursive by definition
+#   include-cleaner                   the headers include what they use; it does not know the CUDA and OpenMP headers
+#   do-while                          the statement macros (MF_CUDA_CHECK, CHECK) are do-while (0)
+Checks: >
+  bugprone-*,
+  cert-*,
+  clang-analyzer-*,
+  concurrency-*,
+  cppcoreguidelines-*,
+  misc-*,
+  modernize-*,
+  performance-*,
+  portability-*,
+  readability-*,
+  -bugprone-easily-swappable-parameters,
+  -cppcoreguidelines-avoid-magic-numbers,
+  -readability-magic-numbers,
+  -cppcoreguidelines-pro-bounds-pointer-arithmetic,
+  -cppcoreguidelines-pro-bounds-constant-array-index,
+  -cppcoreguidelines-pro-bounds-array-to-pointer-decay,
+  -cppcoreguidelines-avoid-c-arrays,
+  -modernize-avoid-c-arrays,
+  -cppcoreguidelines-pro-type-reinterpret-cast,
+  -portability-simd-intrinsics,
+  -cppcoreguidelines-macro-usage,
+  -cppcoreguidelines-macro-to-enum,
+  -modernize-macro-to-enum,
+  -modernize-use-auto,
+  -readability-avoid-nested-conditional-operator,
+  -modernize-use-trailing-return-type,
+  -readability-identifier-length,
+  -readability-braces-around-statements,
+  -readability-isolate-declaration,
+  -readability-function-cognitive-complexity,
+  -cppcoreguidelines-non-private-member-variables-in-classes,
+  -misc-non-private-member-variables-in-classes,
+  -cppcoreguidelines-init-variables,
+  -readability-implicit-bool-conversion,
+  -misc-no-recursion,
+  -misc-include-cleaner,
+  -cppcoreguidelines-avoid-do-while,
+  -readability-uppercase-literal-suffix
+CheckOptions:
+  readability-function-size.LineThreshold: 400
+WarningsAsErrors: '*'
+HeaderFilterRegex: '.*/(include/mf|kernels|src|tests|bench)/.*'
+FormatStyle: none

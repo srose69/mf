@@ -1,0 +1,55 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 24, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "base", "hidden": true, "generator": "Ninja", "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "CMAKE_CXX_COMPILER": "g++-14" }
+    },
+    { "name": "release", "inherits": "base", "displayName": "Release: CPU and, if a CUDA compiler works, CUDA (CUDAHOSTCXX selects the host compiler of nvcc)" },
+    { "name": "cpu", "inherits": "base", "displayName": "Release, CPU only", "cacheVariables": { "MF_CUDA": "OFF" } },
+    {
+      "name": "icpx", "inherits": "base", "displayName": "Release, CPU only, Intel oneAPI DPC++/C++ Compiler (icpx 2026.3, Clang 23)",
+      "cacheVariables": { "MF_CUDA": "OFF", "CMAKE_CXX_COMPILER": "/opt/intel/oneapi/compiler/latest/bin/icpx", "CMAKE_C_COMPILER": "/opt/intel/oneapi/compiler/latest/bin/icx" }
+    },
+    { "name": "debug", "inherits": "base", "displayName": "Debug", "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" } },
+    {
+      "name": "san", "inherits": "base", "displayName": "CPU tests under AddressSanitizer and UBSan",
+      "cacheVariables": { "MF_CUDA": "OFF", "MF_BUILD_BENCH": "OFF", "MF_SANITIZE": "address,undefined", "CMAKE_BUILD_TYPE": "RelWithDebInfo", "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O1 -g" }
+    },
+    { "name": "mutate-base", "hidden": true, "inherits": "base", "cacheVariables": { "MF_CUDA": "ON", "MF_BUILD_BENCH": "OFF" } },
+    { "name": "mutate-a-gt", "inherits": "mutate-base", "displayName": "Mutation: strict comparison at the boundary of the MF16-A scale rule", "cacheVariables": { "MF_MUTATE": "A_GT" } },
+    { "name": "mutate-a-mu", "inherits": "mutate-base", "displayName": "Mutation: the MF16-A scale mantissa rounded down", "cacheVariables": { "MF_MUTATE": "A_MU" } },
+    { "name": "mutate-d16", "inherits": "mutate-base", "displayName": "Mutation: the MF4 plane sums merged before the 16-bit product", "cacheVariables": { "MF_MUTATE": "D16" } },
+    { "name": "mutate-hold", "inherits": "mutate-base", "displayName": "Mutation: the MF16-A GEMV kernel never releases its sums", "cacheVariables": { "MF_MUTATE": "HOLD" } },
+    {
+      "name": "probe-base", "hidden": true, "inherits": "base",
+      "cacheVariables": { "MF_CUDA": "ON", "MF_BUILD_TESTS": "OFF", "MF_BUILD_BENCH": "ON", "MF_INSTALL": "OFF" }
+    },
+    { "name": "probe-no-memory", "inherits": "probe-base", "displayName": "Probe: the CUDA kernels without the global loads (helpers/cuda/movementcheck.py)", "cacheVariables": { "MF_PROBE": "NO_MEMORY" } },
+    { "name": "probe-count", "inherits": "probe-base", "displayName": "Probe: the CUDA kernels count the bytes and the calls of their loads (helpers/cuda/movementcheck.py)", "cacheVariables": { "MF_PROBE": "COUNT" } },
+    { "name": "probe-no-compute", "inherits": "probe-base", "displayName": "Probe: the CUDA kernels that only load and stage (helpers/cuda/movementcheck.py)", "cacheVariables": { "MF_PROBE": "NO_COMPUTE" } }
+  ],
+  "buildPresets": [
+    { "name": "release", "configurePreset": "release" },
+    { "name": "cpu", "configurePreset": "cpu" },
+    { "name": "debug", "configurePreset": "debug" },
+    { "name": "san", "configurePreset": "san" },
+    { "name": "mutate-a-gt", "configurePreset": "mutate-a-gt" },
+    { "name": "mutate-a-mu", "configurePreset": "mutate-a-mu" },
+    { "name": "mutate-d16", "configurePreset": "mutate-d16" },
+    { "name": "mutate-hold", "configurePreset": "mutate-hold" },
+    { "name": "probe-no-memory", "configurePreset": "probe-no-memory" },
+    { "name": "probe-count", "configurePreset": "probe-count" },
+    { "name": "probe-no-compute", "configurePreset": "probe-no-compute" }
+  ],
+  "testPresets": [
+    { "name": "release", "configurePreset": "release", "output": { "outputOnFailure": true }, "execution": { "jobs": 16 } },
+    { "name": "cpu", "configurePreset": "cpu", "output": { "outputOnFailure": true }, "execution": { "jobs": 16 } },
+    { "name": "san", "configurePreset": "san", "output": { "outputOnFailure": true }, "execution": { "jobs": 16 } },
+    { "name": "mutate-a-gt", "configurePreset": "mutate-a-gt", "output": { "outputOnFailure": true }, "execution": { "jobs": 16 } },
+    { "name": "mutate-a-mu", "configurePreset": "mutate-a-mu", "output": { "outputOnFailure": true }, "execution": { "jobs": 16 } },
+    { "name": "mutate-d16", "configurePreset": "mutate-d16", "output": { "outputOnFailure": true }, "execution": { "jobs": 16 } },
+    { "name": "mutate-hold", "configurePreset": "mutate-hold", "output": { "outputOnFailure": true }, "execution": { "jobs": 16 } }
+  ]
+}

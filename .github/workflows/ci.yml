@@ -1,0 +1,56 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  cpu:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-14 ninja-build
+          python3 -m pip install numpy
+      - name: Configure
+        run: cmake --preset cpu
+      - name: Build
+        run: cmake --build --preset cpu -j "$(nproc)"
+      - name: Test
+        run: ctest --preset cpu -j "$(nproc)" --output-on-failure
+
+  sanitizers:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-14 ninja-build
+          python3 -m pip install numpy
+      - name: Configure
+        run: cmake --preset san
+      - name: Build
+        run: cmake --build --preset san -j "$(nproc)"
+      - name: Test
+        run: ctest --preset san -j "$(nproc)" --output-on-failure
+
+  wheel:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build and import the wheel
+        env:
+          CMAKE_ARGS: -DMF_CUDA=OFF
+          CXX: g++-14
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-14 ninja-build
+          python -m pip install .
+          python -c "import mf; print(mf.__file__)"
