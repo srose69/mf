@@ -42,7 +42,19 @@ device, kernel and thread count ([usage/formats.md](usage/formats.md#determinism
   against what its structure needs; the GEMM tile reads the activations again for
   every row tile. The tool does not fail a kernel for it by default.
 
-## CPU
+## Sizes
+
+- **Rows longer than 2^20 (`cols` above 1 048 576).** The limit comes from the
+  64-bit sums inside the kernels: an element adds less than 2^42, so a row of
+  2^20 stays below 2^62. A longer row can be taken in pieces of at most 2^20
+  columns (a multiple of 32 and of the block) whose exact sums are added in 128
+  bits before the one rounding, as the pieces of 4 GB are taken today. It is
+  not only a counter: the pieces of a row are not independent outputs, so a piece
+  returns its exact sums and the rounding to MF16 or MF16-A (the scale byte of a
+  block of 32 outputs depends on the whole sum) is done once after the last one;
+  the chunks of 32 columns of a weight tensor are strided in both layouts, so the
+  CUDA kernels need a column offset (the CPU driver already has a column range);
+  the byte formats, the encoders and the parsers accept `cols` up to 2^20 only.
 
 - **Tuning of the AVX2 kernels.** The kernels are correct and bit-identical to
   the reference. The weighting by the relative code is not applied lazily, as
