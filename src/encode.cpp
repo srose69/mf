@@ -388,9 +388,9 @@ namespace {
 std::vector<uint8_t> EncodeMf8aKx(const double* x, size_t rows, size_t cols,
                                   bool automatic, int kx_given) {
   if (cols % 32)
-    throw std::invalid_argument("encode_mf8a: MF8-A needs cols % 32 == 0");
-  const size_t n = Product(rows, cols, "encode_mf8a");
-  CheckFinite(x, n, "encode_mf8a");
+    throw std::invalid_argument("EncodeMf8a: MF8-A needs cols % 32 == 0");
+  const size_t n = Product(rows, cols, "EncodeMf8a");
+  CheckFinite(x, n, "EncodeMf8a");
   const size_t nblk = cols / 32, st = Align16(cols), sst = Align16(nblk);
   std::vector<double> q(rows * nblk);
   double qmin = 0;
@@ -404,7 +404,7 @@ std::vector<uint8_t> EncodeMf8aKx(const double* x, size_t rows, size_t cols,
         qmin = q[i * nblk + j];
     }
   const int kx = automatic ? (qmin > 0 ? CeilLog2(qmin / 8.0) : 0) : kx_given;
-  std::vector<uint8_t> d = ActHeader(rows, cols, 8, kx, "encode_mf8a");
+  std::vector<uint8_t> d = ActHeader(rows, cols, 8, kx, "EncodeMf8a");
   static const Mf8Nodes kK;
   for (size_t i = 0; i < rows; ++i)
     for (size_t j = 0; j < nblk; ++j) {
@@ -447,12 +447,12 @@ std::vector<uint8_t> EncodeMf8a(const double* x, size_t rows, size_t cols,
   return EncodeMf8aKx(x, rows, cols, false, kx);
 }
 std::vector<uint8_t> EncodeMf8a(const float* x, size_t rows, size_t cols) {
-  return EncodeMf8a(Widen(x, Product(rows, cols, "encode_mf8a")).data(), rows,
+  return EncodeMf8a(Widen(x, Product(rows, cols, "EncodeMf8a")).data(), rows,
                     cols);
 }
 std::vector<uint8_t> EncodeMf8a(const float* x, size_t rows, size_t cols,
                                 int kx) {
-  return EncodeMf8a(Widen(x, Product(rows, cols, "encode_mf8a")).data(), rows,
+  return EncodeMf8a(Widen(x, Product(rows, cols, "EncodeMf8a")).data(), rows,
                     cols, kx);
 }
 
@@ -481,9 +481,9 @@ int BitLengthU64(uint64_t x) { return x ? 64 - __builtin_clzll(x) : 0; }
 std::vector<uint8_t> EncodeMf16aKx(const double* x, size_t rows, size_t cols,
                                    bool automatic, int kx_given) {
   if (cols % 32)
-    throw std::invalid_argument("encode_mf16a: MF16-A needs cols % 32 == 0");
-  const size_t n = Product(rows, cols, "encode_mf16a");
-  CheckFinite(x, n, "encode_mf16a");
+    throw std::invalid_argument("EncodeMf16a: MF16-A needs cols % 32 == 0");
+  const size_t n = Product(rows, cols, "EncodeMf16a");
+  CheckFinite(x, n, "EncodeMf16a");
   const size_t nblk = cols / 32, st = Align16(cols * 2), sst = Align16(nblk);
   int kx = kx_given;
   if (automatic) {  // the smallest nonzero block at the byte 0: amax <= 8 Kmax
@@ -498,7 +498,7 @@ std::vector<uint8_t> EncodeMf16aKx(const double* x, size_t rows, size_t cols,
     }
     kx = qmin > 0 ? CeilLog2(qmin / 8.0) : 0;
   }
-  std::vector<uint8_t> d = ActHeader(rows, cols, 16, kx, "encode_mf16a");
+  std::vector<uint8_t> d = ActHeader(rows, cols, 16, kx, "EncodeMf16a");
   for (size_t i = 0; i < rows; ++i)
     for (size_t j = 0; j < nblk; ++j) {
       const double* v = x + i * cols + 32 * j;
@@ -547,12 +547,12 @@ std::vector<uint8_t> EncodeMf16a(const double* x, size_t rows, size_t cols,
   return EncodeMf16aKx(x, rows, cols, false, kx);
 }
 std::vector<uint8_t> EncodeMf16a(const float* x, size_t rows, size_t cols) {
-  return EncodeMf16a(Widen(x, Product(rows, cols, "encode_mf16a")).data(), rows,
+  return EncodeMf16a(Widen(x, Product(rows, cols, "EncodeMf16a")).data(), rows,
                      cols);
 }
 std::vector<uint8_t> EncodeMf16a(const float* x, size_t rows, size_t cols,
                                  int kx) {
-  return EncodeMf16a(Widen(x, Product(rows, cols, "encode_mf16a")).data(), rows,
+  return EncodeMf16a(Widen(x, Product(rows, cols, "EncodeMf16a")).data(), rows,
                      cols, kx);
 }
 
