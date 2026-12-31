@@ -8,7 +8,8 @@
 > **License:** AGPL-3.0 or a commercial license. A project under MIT, BSD or
 > another permissive license that uses MF would have to be offered under the AGPL
 > as a whole; if that is a problem, open an issue and ask for an exception
-> ([LICENSE-EXCEPTIONS](LICENSE-EXCEPTIONS), [License](#license)).
+> ([LICENSE-EXCEPTIONS](LICENSE-EXCEPTIONS), [License](#license)). 
+> Why AGPL? Because llama.cpp & ollama story. 
 
 A floating-point-grade number format whose whole datapath is int8.
 
