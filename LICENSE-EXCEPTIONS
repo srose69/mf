@@ -20,7 +20,63 @@ recorded below, with a link to the issue.
 Granted exceptions
 ------------------
 
-None yet.
+Tundra
+
+    Project:   Tundra, https://github.com/alesha-pro/Tundra/ (maintainer:
+               alesha-pro)
+    Granted:   2026-12-31
+    Covers:    every version of MF released under AGPL-3.0-only OR
+               LicenseRef-MF-Commercial, used by Tundra as a library: linked,
+               kept in its source tree, or called through an API of MF
+    Terms:     1 to 5 below
+    Issue:     none; granted by the copyright holder directly
+
+    1. Tundra under the MIT license. The source code of Tundra itself may be
+       published and distributed under the MIT license although it uses MF, and
+       it need not be offered under the AGPL as a whole. The files of MF stay
+       under AGPL-3.0-only OR LicenseRef-MF-Commercial. Tundra keeps their
+       SPDX headers, the LICENSE file and the NOTICE with them, and says in its
+       README that it contains MF under this exception, with a link to this
+       file.
+
+    2. Paid inference through Tundra. A third party (a person or an
+       organization other than the Tundra project) that offers inference for a
+       fee or other consideration, and runs it on Tundra with MF in it, holds
+       this exception as well, on one condition: it states that the inference
+       is made through Tundra. Offering inference for a fee or other
+       consideration covers an API, a hosted service, a subscription, and a
+       product that is sold with the inference in it.
+
+       The statement names Tundra and links to
+       https://github.com/alesha-pro/Tundra/, for example "Inference through
+       Tundra (https://github.com/alesha-pro/Tundra/)". It stands in the public
+       description of the service (its site, its documentation or its terms),
+       where a user of the service can read it without an account, and it
+       stays there for as long as the service runs on Tundra.
+
+       With the statement, the AGPL does not ask that third party to offer the
+       source of its service, nor of what it runs next to Tundra, for the use
+       of MF as a part of Tundra.
+
+    3. Without the statement. A third party that offers such inference and does
+       not make the statement does not hold this exception: the AGPL applies to
+       it, in full, as it applies to anyone who has no exception, including
+       section 13 of the AGPL (users that interact with the program over a
+       network). This holds for as long as the statement is missing; a
+       statement made later gives the exception from then on, and does not
+       reach back.
+
+    4. What the exception does not do. It does not cover changes that a third
+       party makes to the files of MF itself: those stay under the AGPL, and
+       the third party offers them as the AGPL says. It is not a commercial
+       license, and it gives no right to the name or the marks of MF or of
+       Tundra beyond the statement above. Use of MF outside Tundra is not
+       covered, nor is any other case of use that is not named here: the AGPL
+       or another exception applies there.
+
+    5. Who holds it. The Tundra project holds the first term, and a third party
+       that makes the statement holds the second, directly from this text; no
+       one passes it on, and it does not change the license of anyone else.
 
 Format of an entry
 ------------------
