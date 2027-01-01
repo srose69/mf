@@ -498,7 +498,8 @@ def _empty_output(rows, cols, device):
         dtype=torch.uint8,
         device=device,
     )
-    scales = torch.empty(
+    # Device operations write live scale bytes; serialized padding stays zero.
+    scales = torch.zeros(
         (rows, _c.lib.mf_acts_scale_stride(cols)),
         dtype=torch.uint8,
         device=device,
