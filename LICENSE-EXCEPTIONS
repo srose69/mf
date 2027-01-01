@@ -78,6 +78,45 @@ Tundra
        that makes the statement holds the second, directly from this text; no
        one passes it on, and it does not change the license of anyone else.
 
+moe-domain-experts
+
+    Project:   moe-domain-experts,
+               https://github.com/mikhashev/moe-domain-experts (maintainer:
+               mikhashev)
+    Granted:   2027-01-02
+    Covers:    every version of MF released under AGPL-3.0-only OR
+               LicenseRef-MF-Commercial (3.x and later), used by the project as
+               a library: linked, called through its Python or PyTorch API, or
+               a few of its files kept in the source tree of the project
+    Terms:     1 to 3 below
+    Issue:     https://github.com/srose69/mf/issues/5
+
+    1. The project under the MIT license. The source code of the project
+       itself (its scripts, protocols and results) may be published and
+       distributed under the MIT license although it uses MF, and it need not
+       be offered under the AGPL as a whole. The files of MF stay under
+       AGPL-3.0-only OR LicenseRef-MF-Commercial. The project keeps their SPDX
+       headers, the LICENSE file and the NOTICE with them, and says in its
+       README that it contains or uses MF under this exception, with a link to
+       this file.
+
+    2. What the exception does not do. It does not cover changes that the
+       project makes to the files of MF itself: those stay under the AGPL, and
+       the project offers them as the AGPL says. It is not a commercial
+       license, and it gives no right to the name or the marks of MF beyond
+       the notice above. It covers the publication of the code, protocols and
+       results of the project. Offering a hosted service, or inference or
+       training for a fee or other consideration, that runs MF is not covered:
+       the AGPL or another exception applies there, and a request for one is
+       made as described at the top of this file. Use of MF outside the project
+       is not covered either.
+
+    3. Who holds it. The project holds this exception, directly from this text.
+       It is not passed on to a third party and does not change the license of
+       anyone else: a person who takes the files of MF out of the project has
+       them under AGPL-3.0-only OR LicenseRef-MF-Commercial, as their headers
+       say.
+
 Format of an entry
 ------------------
 
