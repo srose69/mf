@@ -10,6 +10,7 @@ it was.
 Usage: MF_LIBRARY=<build>/libmf.so PYTHONPATH=python
 python3 tests/python/t_torch.py
 (ctest: python_t_torch)"""
+
 import copy
 import gc
 import io
@@ -236,7 +237,9 @@ for dev in devices:
     grid = mft.Acts.from_float(X.to(dev).repeat(4, 1), 16).view(2, 2, N, K)
     values = grid.float()
     for index in (
-        (1,), (slice(None), -1), (slice(None), slice(None), slice(-1, None)),
+        (1,),
+        (slice(None), -1),
+        (slice(None), slice(None), slice(-1, None)),
         (slice(None), slice(None), slice(1, None, 2)),
         (slice(None), slice(None), slice(1, 1), slice(None)),
     ):
@@ -244,7 +247,8 @@ for dev in devices:
         check(
             got.shape == values[index].shape
             and torch.equal(got.float(), values[index])
-            and got.codes.is_contiguous() and got.scales.is_contiguous(),
+            and got.codes.is_contiguous()
+            and got.scales.is_contiguous(),
             f"leading index {index} on {dev}",
         )
     prefix, suffix = grid[..., :2, :], grid[..., 2:, :]
@@ -261,7 +265,9 @@ for dev in devices:
     full = mf.ops.silu(grid)
     check(
         torch.equal(x.view(1, N, K)[0].codes, x.codes)
-        and torch.equal(mf.ops.silu(tail, ko=full.kx).float(), full.float()[..., -1:, :]),
+        and torch.equal(
+            mf.ops.silu(tail, ko=full.kx).float(), full.float()[..., -1:, :]
+        ),
         f"sliced storage works as a native operand on {dev}",
     )
     check(x.to("cpu").device.type == "cpu", f"to(device) on {dev}")
@@ -409,7 +415,8 @@ for dev in devices:
         old.load_state_dict(state, assign=assign)
         check(
             old.bsmf.device.type == "cpu"
-            and torch.equal(old(x), new(x)) and not torch.equal(old(x), before),
+            and torch.equal(old(x), new(x))
+            and not torch.equal(old(x), before),
             f"load_state_dict assign={assign} invalidates weights on {dev}",
         )
     with torch.inference_mode():
@@ -432,7 +439,10 @@ for dev in devices:
     )
     old_handle = inferred.weight.tensor
     inferred.ko = -12
-    check(inferred.weight.tensor is old_handle, f"changing ko on {dev} reuses weights")
+    check(
+        inferred.weight.tensor is old_handle,
+        f"changing ko on {dev} reuses weights",
+    )
 
 shared = torch.nn.Linear(K, 64, bias=False)
 aliases = torch.nn.Module()
@@ -470,7 +480,8 @@ if "cuda" in devices:
     check(
         cuda_weight.device.type == "cuda"
         and cuda_weight.data_bytes.device.type == "cpu"
-        and cuda_weight.data_bytes.data_ptr() == cpu_weight.data_bytes.data_ptr()
+        and cuda_weight.data_bytes.data_ptr()
+        == cpu_weight.data_bytes.data_ptr()
         and cuda_weight.tensor.layout == cpu_weight.tensor.layout
         and cuda_layer.weight.device == cuda_weight.device,
         "moving weights preserves host storage and layout",
@@ -498,7 +509,8 @@ if "cuda" in devices:
     state = biased.state_dict()
     biased.cuda().load_state_dict(state, assign=True)
     check(
-        biased.bias.device.type == "cuda" and biased(X.cuda()).device.type == "cuda",
+        biased.bias.device.type == "cuda"
+        and biased(X.cuda()).device.type == "cuda",
         "assigning a CPU checkpoint to a biased CUDA Linear",
     )
 
@@ -520,6 +532,72 @@ if len(devices) > 1 and torch.cuda.device_count() > 1:
         ),
         "a call on cuda:1 moved the current device or changed the result",
     )
+# an MF tensor as the weight of F.linear against MF-A activations: the exact
+# product of the decoded values, rounded once to MF16-A
+gt = torch.Generator().manual_seed(9)
+Wm = torch.randn(96, 256, generator=gt) * 0.02
+Xm = torch.randn(8, 256, generator=gt)
+for fmt, block in (
+    ("mf8u", 32),
+    ("mf6u", 16),
+    ("mf4q", 8),
+    ("mf8q", 0),
+    ("mf16u", 0),
+):
+    tensor = mf.Tensor.from_values(Wm, fmt, block=block)
+    weights = torch.from_numpy(tensor.values()).double()
+    on = ["cpu"] + (["cuda"] if "cuda" in devices and block == 0 else [])
+    outputs = []
+    for device_name in on:
+        acts = mft.Acts.from_float(Xm.to(device_name), 16)
+        y = F.linear(acts, tensor)
+        want = acts.float().double() @ weights.to(device_name).T
+        gap = ((y.float().double() - want).norm() / want.norm()).item()
+        check(
+            isinstance(y, mft.Acts)
+            and tuple(y.shape) == (8, 96)
+            and y.width == 16
+            and gap < 1e-4,
+            f"F.linear of MF-A against {fmt} block {block} on {device_name}: "
+            f"{gap:.3g}",
+        )
+        outputs.append(y.float().cpu())
+    check(
+        len(outputs) == 1 or torch.equal(outputs[0], outputs[1]),
+        f"F.linear against {fmt}: the CPU and the CUDA bits differ",
+    )
+if "cuda" in devices:
+    try:
+        F.linear(
+            mft.Acts.from_float(Xm.cuda(), 16),
+            mf.Tensor.from_values(Wm, "mf8u", block=32),
+        )
+        check(False, "an MF tensor with blocks ran on CUDA")
+    except mf.MFError as error:
+        check(error.status == 3, "an MF tensor with blocks on CUDA: status")
+for what, call in (
+    (
+        "features",
+        lambda: F.linear(
+            mft.Acts.from_float(Xm, 16),
+            mf.Tensor.from_values(Wm[:, :128], "mf8u"),
+        ),
+    ),
+    (
+        "bias",
+        lambda: F.linear(
+            mft.Acts.from_float(Xm, 16),
+            mf.Tensor.from_values(Wm, "mf8u"),
+            torch.zeros(96),
+        ),
+    ),
+    ("operation", lambda: torch.add(mf.Tensor.from_values(Wm, "mf8u"), 1)),
+):
+    try:
+        call()
+        check(False, f"an invalid {what} with an MF tensor was accepted")
+    except (ValueError, TypeError, NotImplementedError):
+        check(True, "")
 print(
     f"torch: {cases} checks, {'OK' if not fails else 'FAILED'} "
     f"({fails} failures)"

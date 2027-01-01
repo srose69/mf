@@ -21,6 +21,17 @@ exact accumulation and one output rounding
   counterparts for the general MF formats, including block multipliers and
   quantizer flags. A tensor created or changed on the GPU should remain there,
   as MF-A activations already do through `mf/cuda/codec.hpp`.
+- **BSMF encoder on a device.** `Weights.from_float` and `EncodeBsmf` run on
+  the host, including for weights that live on a CUDA device, so they are
+  copied to the host and the bytes back. The search of the encoder is float32
+  on row-normalized weights with bounds that skip codes
+  ([kernels/reference/bsmf_search.hpp](kernels/reference/bsmf_search.hpp)), a
+  warp per block. Move it to the device for a tensor that is created or updated
+  on the GPU, as quantization-aware training does at every step. The scale of
+  the row and of the tensor are exact double values and the host keeps them;
+  the device must give the bytes of the host (the same operations in the same
+  order as the scalar kernels) and a range `q` chosen from the errors summed
+  over the tensor in a fixed order.
 - **Planes of the product for the next layer.** The product of two tensors
   (`mf_tensor_gemm_acts`) writes the exact sums to a buffer of the stream and
   rounds them to MF16-A in a second kernel, and the next product splits the codes
@@ -143,6 +154,18 @@ different.
   softmax and the next projection without float conversions. Add/mul, division,
   powers, activations, softmax and RMSNorm already exist on CPU and CUDA; extend
   their interfaces to general MF tensors as those types become available.
+- **Automatic `kx` for wide-range activations.** The automatic exponent of
+  `EncodeMf8a`, `EncodeMf16a`, `mf_acts_find_exponent` and CUDA `FindExponent`
+  puts the smallest nonzero block at scale byte 0, so a tensor whose block
+  maxima span more than about `2^16` saturates its largest blocks: a block of
+  `2^-20` beside a block of ones decodes the ones as 0.083 (MF8-A) or 0.086
+  (MF16-A). Take the larger of the current exponent and the smallest one at
+  which the largest block clips nothing, derived exactly from the top scale
+  (`mu = 15`, `x = 15`) for both widths. Tensors within the range keep their
+  bytes; wider ones underflow their smallest blocks onto the byte-0 grid, as an
+  explicit `kx` already does. Change the host encoders, `AutoKx`, the CUDA
+  block-scale pass and the independent Python reference together, test spans
+  on both sides of the boundary on CPU and CUDA, and update the format pages.
 
 ## Fused transformer operations
 
@@ -181,25 +204,85 @@ different.
 
 ## Interfaces
 
-- **MF/MFW tensors in Python and PyTorch.** Add types for MF4/6/8/16 in profiles
-  U/Q, with tensor exponents and optional block multipliers. Expose the existing
-  MFW and general `mf_tensor` products, conversions and serialization. Keep
-  packed data, scales and device storage owned by tensors; changing execution
-  device should reuse the encoded weights rather than quantize them again.
-  Python currently exposes only BSMF `Weights` and MF-A `Acts`.
+- **MF/MFW tensors in Python and PyTorch.** `mf.Tensor` exposes the MF4/6/8/16
+  tensors of profiles U/Q with tensor exponents and optional block multipliers
+  (quantization, values, requantization) and `F.linear` takes one as the weight
+  of MF-A activations. Still to do: the serialization of the tensors and of MFW
+  (pickle, `state_dict`, files), the product of two tensors and the general
+  operations in Python, a PyTorch tensor subclass like `mf.torch.Weights` with
+  `Linear`, `convert` and model conversion, and changing the execution device
+  without quantizing again. Keep packed data, scales and device storage owned
+  by tensors.
 - **A device-resident layer path.** Connect those tensors to linear, norms,
   activations and residual operations through common tensor views. Reuse packed
   weights and activation planes, and keep outputs on the device between layers.
   Add output-buffer variants where needed to avoid per-call allocation. The
   general core product currently returns host storage unless called through its
   MF16-A device-output interface.
-- **`torch.compile`.** Replace traced `ctypes` calls with registered PyTorch
-  operators over codes and scale tensors. Add FakeTensor/Meta implementations
-  for shape propagation, and make the existing tensor flatten/unflatten hooks
-  handle symbolic leading dimensions. Compile a fixed-scale linear/activation
-  chain with `fullgraph=True`, preserving native output bytes and the existing
-  float-input `Linear` gradient. This removes Python dispatch from repeated
-  inference and lets MF operators participate in compiled models.
+- **Native PyTorch integration.** Make MF tensors and operations part of the
+  PyTorch dispatcher, not Python wrappers around `ctypes`. A model should be
+  able to keep packed MF weights and MF-A activations through linear, norms,
+  activations and residual operations in eager and compiled execution, with
+  floating-point conversion only at explicit boundaries.
+  - **Compiled binding and operator schemas.** Add a C++ PyTorch extension with
+    `TORCH_LIBRARY` schemas and `TORCH_LIBRARY_IMPL` CPU/CUDA implementations
+    calling the existing MF entry points. Register linear products, add/mul,
+    division, powers, nonlinear functions, softmax, RMSNorm and SwiGLU; expose
+    casts and packing as separate operators. Take ordinary code and scale
+    tensors plus validated shape, format and exponent metadata. Return owned
+    tensor storage; add explicit out/workspace variants for allocation-free
+    execution. Describe mutation and aliasing in the schemas. Neither the
+    registered kernels nor repeated model calls should need `ctypes`, NumPy,
+    Python object handles or decoded floating-point weight copies.
+  - **Tensor representation and ownership.** Connect `Acts`, BSMF weights and
+    the planned MF/MFW tensor types to those storage-level operators. Preserve
+    logical shapes, leading dimensions, packed strides, format metadata and
+    scales through views, selection, concatenation and device moves. Retain
+    packed weights and prepared device payloads across calls; invalidate them
+    on storage or metadata changes. Make serialization, `state_dict`, buffer
+    replacement and device selection work without re-encoding unchanged
+    weights or embedding process-local pointers in checkpoints.
+  - **Standard torch and module dispatch.** Route supported ATen operations,
+    `F.linear`, activations, softmax and RMSNorm to the registered MF operators,
+    and make `mf.ops` use the same path for PyTorch tensors. Provide native
+    modules and model conversion for projections, norms and feed-forward
+    blocks, not only replacements of `nn.Linear` that cast back to float.
+    Connect bias, broadcasts, attention and other missing operations as their
+    integer kernels are added. Preserve the defined rounding boundaries of
+    composed and fused paths. Unsupported shapes or operations must fail
+    explicitly rather than silently decode, run a float operator and re-encode.
+  - **Compiler-visible metadata.** Add FakeTensor/Meta implementations for
+    output shape, dtype, device, strides and aliasing without accessing data or
+    allocating real device storage. Support symbolic leading dimensions in
+    schemas and tensor flatten/unflatten hooks; guard fixed feature dimensions
+    and format assumptions. Keep native operators as callable graph nodes
+    rather than decomposing their arithmetic into floating-point ATen code.
+    Fixed scales are the first compiled path; automatic scale state belongs
+    in device tensors, not data-dependent Python integers or `.item()` calls.
+  - **Streams, scratch and gradients.** Allocate outputs through PyTorch and
+    use the current stream of each operand's device with correct device guards.
+    Preserve storage and prepared payload lifetime across asynchronous work,
+    stream changes and graph replay. Expose caller-owned scratch and device
+    scale/status storage through the operators; registration alone does not
+    make the existing caches capture-safe. Keep native MF-A execution
+    inference-only unless an explicit gradient contract is added; register and
+    preserve the existing float-input `Linear` gradient separately.
+  - **Packaging and execution checks.** Keep PyTorch optional for the C/C++ and
+    NumPy package; define how the extension is built and loaded for supported
+    PyTorch/toolkit versions. Test schemas with `torch.library.opcheck`, compare
+    eager and compiled native bytes against independent references, and cover
+    CPU/CUDA dispatch, symbolic batches, checkpoint restoration, changed
+    storage, concurrent streams and graph replay. Exercise installed and
+    restricted-format packages, not only an in-tree extension.
+- **`torch.compile` and export.** Use the registered operators and tensor
+  representation in complete native linear/norm/activation/residual chains.
+  Run `torch.compile(fullgraph=True)` with Inductor and `torch.export`, with
+  symbolic batch dimensions and repeated calls with changed input. Preserve
+  native output bytes and the float-input `Linear` gradient, without graph
+  breaks at Python dispatch, metadata extraction or native calls. Exported
+  graphs must retain operator schemas and serializable tensor state; loading
+  them requires the extension, not the original Python handles. Check eager,
+  compiled and exported execution separately from CUDA Graph capture.
 - **CUDA Graphs.** Expose C++ `LinearWorkspaceBytes` and caller-owned
   `LinearWorkspace` through the C API and PyTorch path. Prepare weight payloads,
   planes, outputs and scratch before capture; retain them through replay and

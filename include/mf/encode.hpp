@@ -32,13 +32,20 @@ struct BsmfOptions {
 // Encodes the weights `w` (rows x cols) as BSMF of width 4, 6 or 8 with blocks
 // of 8, 16 or 32 values (cols % block == 0). The row scale puts the largest
 // block of a row on the top node; the range q of the relative code and the code
-// of every block give the smallest squared error. The bytes equal those of
-// tests/reference/bsmf_bytes.py for the same doubles and the same steps.
+// of every block give the smallest squared error, found by a search in float32
+// (kernels/reference/bsmf_search.hpp). The header, the tensor scale and the
+// steps equal those of tests/reference/bsmf_bytes.py for the same doubles and
+// steps; the code of the scale of a row is that of the reference or one or two
+// steps from it where that lowers the squared error of the row; the squared
+// error is within a tolerance of that of the exhaustive search of the reference
+// (a large tensor chooses the range q on a sample of its rows), and the bytes
+// are the same on every CPU and thread count.
 //
-// Profile Q without given steps: the steps are found by a coordinate search
-// over integer steps that minimizes the squared error of the encoding of a
-// sample of the weights (at most 32 rows and 512 columns), starting from the
-// steps of profile U. The search is deterministic.
+// Profile Q without given steps: the steps are found by two searches over
+// integer steps that minimize the squared error of the encoding of a sample of
+// the weights (at most 32 rows and 512 columns), starting from the steps of
+// profile U; the table with the lower error is kept. The search is
+// deterministic.
 std::vector<uint8_t> EncodeBsmf(const double* w, size_t rows, size_t cols,
                                 int width, int block,
                                 const BsmfOptions& options);

@@ -235,7 +235,7 @@ pip install ".[test]"            # with pytest
 The wheel on PyPI is built in the `manylinux_2_28` image with GCC 14 and CUDA
 12.0 and repaired with `auditwheel` (it carries its own `libgomp` and statically
 linked GCC C++ runtime), so it runs
-on Linux distributions with glibc 2.26 or newer for the published 3.0.1 wheel
+on Linux distributions with glibc 2.26 or newer for the published 3.1.0 wheel
 (tagged `manylinux_2_26_x86_64.manylinux_2_28_x86_64`). The build image version
 is not necessarily the minimum glibc version in the repaired wheel's tag.
 The sdist builds the package

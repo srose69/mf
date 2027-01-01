@@ -26,6 +26,7 @@ the same tests.
 | `install_smoke` | installed package, C-only shared linking, dependency discovery, consumer macros and restricted BSMF / MFW products |
 | `core_t_*`, `core_crosscheck`, `core_t_cuda` | the core library `include/mf/core`: codecs, conversion, quantizers, GEMV and GEMM against exact 128-bit integers; every code against a Python decoder |
 | `formats_t_bsmf` | the BSMF format: both layouts, `Relayout`, the parser, profile Q, the encoder |
+| `cpu_t_encode_search` | the search of the BSMF encoder: AVX2 and scalar kernels bit for bit, the nearest node, the bounds against the plain search over 16 codes |
 | `cpu_t_gemm_bsmf<W>`, `cpu_t_mul_bsmf<W>` | the CPU kernels (profile U and profile Q) against the scalar reference; every code times every code |
 | `cpu_t_gemm_mfw<W>` | the CPU kernels of the MF weights without blocks (both profiles) against the scalar reference; every code times every code |
 | `cpu_t_ops`, `cpu_t_pair` | the operations on MF-A tensors; the MF16x2-A pair against floating point |

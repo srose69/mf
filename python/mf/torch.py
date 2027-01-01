@@ -40,6 +40,7 @@ the data, or take it); the output scale ko of a product is chosen from the
 operands, or given (`Weights.ko`, `Linear.calibrate`). A given ko and kx make
 a layer independent of its batch and of the device, and avoid scale readback.
 Choosing a scale from the data waits for the stream."""
+
 import math
 
 import torch
@@ -302,9 +303,7 @@ def _with_planes(x, codes, scales):
 def _select(x, dim, index):
     dim = _axis(dim, x.ndim)
     if dim == x.ndim - 1:
-        raise NotImplementedError(
-            "MF-A selection requires a leading dimension"
-        )
+        raise NotImplementedError("MF-A selection requires a leading dimension")
     return _with_planes(x, *(p.select(dim, index) for p in _planes(x)))
 
 
@@ -407,7 +406,9 @@ class Weights(torch.Tensor):
     @staticmethod
     def __tensor_unflatten__(inner, meta, outer_size, outer_stride):
         return Weights(
-            inner["data_bytes"], meta["shape"], meta["ko"],
+            inner["data_bytes"],
+            meta["shape"],
+            meta["ko"],
             device=meta.get("device"),
         )
 
@@ -689,9 +690,9 @@ _BINARY = {
 
 
 def _functional_linear(x, weight, bias=None):
-    if not isinstance(x, Acts) or not isinstance(weight, Weights):
+    if not isinstance(x, Acts) or not isinstance(weight, (Weights, mf.Tensor)):
         raise TypeError(
-            "F.linear of MF takes Acts and Weights; cast the "
+            "F.linear of MF takes Acts and Weights or an mf.Tensor; cast the "
             "float tensor with Acts.from_float, or use "
             "mf.torch.Linear"
         )
@@ -701,20 +702,28 @@ def _functional_linear(x, weight, bias=None):
         )
     rows, cols = _rows(x.shape), x.shape[-1]
     out_features = weight.shape[0]
-    if cols != weight.shape[1] or x.device != weight.device:
+    tensor = isinstance(weight, mf.Tensor)
+    # an MF tensor is in memory of the library: the device of the product is
+    # that of the activations
+    if cols != weight.shape[1] or (not tensor and x.device != weight.device):
         raise ValueError(
             f"F.linear: {tuple(x.shape)} features against "
-            f"weights {tuple(weight.shape)} on {weight.device}"
+            f"weights {tuple(weight.shape)}"
+            + ("" if tensor else f" on {weight.device}")
         )
     codes, scales, y = _empty_output(rows, out_features, x.device)
-    ko = (
-        _c.AUTO
-        if weight.ko is None
-        else mf._integer(weight.ko, "ko", -32768, 32767)
-    )
+    if tensor:
+        ko, call, handle = _c.AUTO, _c.lib.mf_tensor_linear, weight._h
+    else:
+        ko = (
+            _c.AUTO
+            if weight.ko is None
+            else mf._integer(weight.ko, "ko", -32768, 32767)
+        )
+        call, handle = _c.lib.mf_linear, weight.tensor._h
     _c.check(
-        _c.lib.mf_linear(
-            weight.tensor._h,
+        call(
+            handle,
             _c.ctypes.byref(x._as_ref()),
             _c.ctypes.byref(y),
             ko,
@@ -760,7 +769,9 @@ class Linear(torch.nn.Module):
         with torch.inference_mode(False):
             self.register_buffer("bsmf", weights.data_bytes.detach().clone())
         self.register_buffer(
-            "_execution", torch.empty(0, device=weights.device), persistent=False
+            "_execution",
+            torch.empty(0, device=weights.device),
+            persistent=False,
         )
         self.register_buffer(
             "bias", None if bias is None else bias.detach().clone().float()
@@ -869,7 +880,8 @@ def convert(module, width=4, block=16, activations=16, skip=None):
     in_features the formats take (a multiple of the block size and of 32) by a
     `Linear` of BSMF weights, in place; skip(name, linear) -> True keeps a
     layer. Shared modules keep one replacement; skip is evaluated on the
-    first path to each nested module. Returns the module (or its replacement)."""
+    first path to each nested module. Returns the module (or its replacement).
+    """
 
     def eligible(lin):
         return lin.in_features % block == 0 and lin.in_features % 32 == 0

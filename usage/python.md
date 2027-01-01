@@ -11,7 +11,7 @@ pip install multifloat             # the package mf with libmf inside
 pip install "multifloat[torch]"    # with the PyTorch integration (torch >= 2.4)
 ```
 
-The distribution is called `multifloat`; the module is `mf` (`import mf`). The package needs Python 3.9 or newer and NumPy 1.22 or newer. The published 3.0.1 wheel for Linux x86-64 (`manylinux_2_26` / `manylinux_2_28`, glibc 2.26 or newer) contains the CPU kernels (AVX2 and FMA, selected at run time) and the CUDA kernels for compute capability 6.1 and newer (the NVIDIA driver is needed, not the toolkit). No prebuilt wheels are provided for macOS or Windows. On other platforms pip needs a source build with a suitable C++23 compiler with 128-bit integers; Python alone is not enough. Source builds include the CUDA kernels when `nvcc` is found; `pip install .` in a checkout does the same. See [build.md](build.md) for the toolchain requirements and build options.
+The distribution is called `multifloat`; the module is `mf` (`import mf`). The package needs Python 3.9 or newer and NumPy 1.22 or newer. The published 3.1.0 wheel for Linux x86-64 (`manylinux_2_26` / `manylinux_2_28`, glibc 2.26 or newer) contains the CPU kernels (AVX2 and FMA, selected at run time) and the CUDA kernels for compute capability 6.1 and newer (the NVIDIA driver is needed, not the toolkit). No prebuilt wheels are provided for macOS or Windows. On other platforms pip needs a source build with a suitable C++23 compiler with 128-bit integers; Python alone is not enough. Source builds include the CUDA kernels when `nvcc` is found; `pip install .` in a checkout does the same. See [build.md](build.md) for the toolchain requirements and build options.
 
 `libmf` is looked up in this order:
 
@@ -27,12 +27,13 @@ If none is found, `import mf` raises `OSError`. A path in `MF_LIBRARY` that cann
 |---|---|
 | `mf.Weights` | BSMF weights; `Weights.encode`, `Weights.from_bytes` |
 | `mf.Acts` | MF8-A or MF16-A activations; `Acts.encode`, `Acts.from_bytes` |
+| `mf.Tensor` | a general MF tensor (MF4, MF6, MF8 or MF16, profile U or Q, with a tensor exponent and optionally multipliers of blocks); `Tensor.from_values`, `values`, `requantize` |
 | `mf.gemm` | the product `Y = X W^T` |
 | `mf.Result` | the result of `gemm` |
 | `mf.suggest_ko` | an output scale under which no output saturates |
 | `mf.has_cuda` | whether the library can use a CUDA device |
 | `mf.MFError` | the exception of a failed call of the library |
-| `mf.__version__` | the version string of the library, for example `3.0.1` |
+| `mf.__version__` | the version string of the library, for example `3.1.0` |
 | `mf.ops` | native arithmetic, activations and normalization on MF-A tensors |
 | `mf.torch` | the optional PyTorch integration ([torch.md](torch.md)) |
 
@@ -148,6 +149,31 @@ print(x_fixed.kx)
 ```
 
 How the scale bytes and `kx` define the values is in [formats.md](formats.md#mf-a-activations-and-outputs).
+
+## Tensor
+
+```
+mf.Tensor.from_values(x, format="mf8u", scale=None, block=0)
+```
+
+The general MF tensor of the core library ([formats.md](formats.md#general-mf-tensors), [c-api.md](c-api.md#mf-tensors)): the elements of one of the formats `"mf4q"`, `"mf4u"`, `"mf6q"`, `"mf6u"`, `"mf8q"`, `"mf8u"`, `"mf16q"`, `"mf16u"`, one exponent for the tensor and, with `block` a multiple of 8, a multiplier of its own (an MF16-U code) for every block of a row.
+
+| parameter | meaning |
+|---|---|
+| `x` | a 2-D array as for `Weights.encode`; float64 is rounded to float32 |
+| `format` | the element format, as above |
+| `scale` | the tensor exponent, -160 to 160. `None`: the smallest at which the largest value (with blocks, the largest block) does not saturate |
+| `block` | 0: one exponent for the tensor; otherwise a multiple of 8 |
+
+Values are rounded to the nearest node, ties toward the smaller magnitude; a NaN becomes the code 0 and an infinity saturates, and `flags` (1 invalid, 2 overflow, 4 inexact, 8 underflow, as a bit set) says so.
+
+| attribute or method | meaning |
+|---|---|
+| `shape`, `format`, `scale`, `block`, `flags` | the header of the tensor |
+| `values(dtype=numpy.float32)` | the values, rows x cols float32 or float16; each is computed exactly and rounded to nearest even |
+| `requantize(format, scale)` | the tensor in another format and exponent, the exact values rounded once; the result has no blocks |
+
+The tensor is in memory of the library, and the quantizers and conversions run on the CPU. Its product with MF-A activations is `torch.nn.functional.linear(acts, tensor)` of `mf.torch` ([torch.md](torch.md#mf-tensors-as-weights)): exact, rounded once to MF16-A, on the CPU or, for a tensor without blocks, on a CUDA device with the same bits; with blocks it runs on the CPU only. The tensor has no serialized bytes yet: it cannot be pickled or copied. MFW serialization and the product of two tensors are in C only.
 
 ## gemm
 

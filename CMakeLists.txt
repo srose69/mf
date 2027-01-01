@@ -5,7 +5,7 @@
 #   cmake --build --preset release --target check                       the tests whose inputs changed since their last run; ctest --preset release: all of them
 # Options: MF_WEIGHTS / MF_ACTS (the formats with kernels), MF_CUDA, MF_NATIVE, MF_BUILD_TESTS, MF_BUILD_BENCH, MF_MUTATE, MF_SANITIZE (tests/README.md).
 cmake_minimum_required(VERSION 3.24)
-project(mf VERSION 3.0.1 DESCRIPTION "MultiFloat: number formats whose values are small integers, and exact integer kernels for them" LANGUAGES CXX)
+project(mf VERSION 3.1.0 DESCRIPTION "MultiFloat: number formats whose values are small integers, and exact integer kernels for them" LANGUAGES CXX)
 
 set(MF_WEIGHTS "all" CACHE STRING "the BSMF formats with kernels: all, none (the MF weights without blocks only), or a list such as bsmf4_b16;bsmf8_b32")
 set(MF_ACTS "all" CACHE STRING "the activation formats with kernels: all, or mf8a and / or mf16a")
@@ -167,6 +167,12 @@ foreach(g IN LISTS MF_GROUP_NAMES)
 endforeach()
 add_library(mf_host OBJECT src/encode.cpp src/cpu/reference.cpp src/cpu/arith.cpp)
 mf_library_objects(mf_host)
+# The BSMF encoder searches in float32 and gives the same bytes with the scalar and the AVX2 kernels: no product is fused with a sum except where the source says so.
+set_source_files_properties(src/encode.cpp PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
+if(MF_BUILT_INTEL)
+  target_sources(mf_host PRIVATE src/cpu/encode_intel.cpp)
+  set_source_files_properties(src/cpu/encode_intel.cpp PROPERTIES COMPILE_OPTIONS "${MF_ISA_FLAGS};-ffp-contract=off")
+endif()
 add_library(mf_cpu_ops OBJECT src/cpu/ops.cpp)   # the functions of MF-A tensors (mf/ops.hpp)
 mf_library_objects(mf_cpu_ops)
 target_compile_options(mf_cpu_ops PRIVATE ${MF_ISA_FLAGS})

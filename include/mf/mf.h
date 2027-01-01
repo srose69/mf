@@ -57,7 +57,7 @@ typedef enum mf_status MF_ENUM_BASE(unsigned int){
     // An error of the CUDA runtime.
     MF_ERROR_CUDA = 4, MF_ERROR_MEMORY = 5, MF_ERROR_INTERNAL = 6} mf_status;
 
-// Returns the version of the library, "3.0.1".
+// Returns the version string of the loaded library.
 MF_API const char* mf_version(void);
 
 // Returns the message of the last failed call of this thread, "" if none.

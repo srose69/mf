@@ -5,6 +5,7 @@
 The library is looked up in this order: the path in the environment variable
 MF_LIBRARY, the package directory (an installed wheel), the build trees of the
 repository (build/*/libmf.so)."""
+
 import ctypes
 import glob
 import os
@@ -98,6 +99,19 @@ class Options(ctypes.Structure):
     _fields_ = [("device", I), ("kernel", I), ("cuda_device", I), ("stream", P)]
 
 
+class TensorInfo(ctypes.Structure):
+    """mf_tensor_info: the header of an MF tensor."""
+
+    _fields_ = [
+        ("rows", SZ),
+        ("cols", SZ),
+        ("format", I),
+        ("scale", I),
+        ("block", I),
+        ("flags", ctypes.c_uint),
+    ]
+
+
 class ActsRef(ctypes.Structure):
     """An MF-A tensor in memory of the caller: its codes and scale bytes
     (mf_acts_ref)."""
@@ -113,6 +127,18 @@ class ActsRef(ctypes.Structure):
 
 
 DTYPE_F32, DTYPE_F16, DTYPE_BF16 = 0, 1, 2  # mf_dtype
+# mf_format: the element formats of the MF tensors, in the order of the enum
+TENSOR_FORMATS = (
+    "mf4q",
+    "mf4u",
+    "mf6q",
+    "mf6u",
+    "mf8q",
+    "mf8u",
+    "mf16q",
+    "mf16u",
+)
+TENSOR_AUTO_SCALE = 1000  # MF_TENSOR_AUTO_SCALE: the exponent of the data
 AUTO = -(2**31)  # MF_AUTO: an exponent that the call chooses from the data
 
 
@@ -185,6 +211,12 @@ for _name, _res, _args in (
     ("mf_mf16a_encode", I, (P, P, SZ, SZ, I, P, P)),
     ("mf_output_scaling", None, (F, I, I, P, P)),
     ("mf_rel_table", I, (I, P)),
+    ("mf_tensor_from_values", I, (P, I, SZ, SZ, I, I, I, P)),
+    ("mf_tensor_get_info", I, (P, P)),
+    ("mf_tensor_to_values", I, (P, I, P)),
+    ("mf_tensor_requantize", I, (P, I, I, P)),
+    ("mf_tensor_linear", I, (P, P, P, I, P)),
+    ("mf_tensor_free", None, (P,)),
 ):
     _sig(_name, _res, *_args)
 

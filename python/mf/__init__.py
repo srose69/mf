@@ -14,6 +14,7 @@ integer kernels for them (the Python interface of libmf).
     y = mf.gemm(w, x, device="cuda")
 
 mf.torch.Linear and mf.torch.quantize put the kernels into PyTorch models."""
+
 import ctypes
 import operator
 
@@ -24,16 +25,21 @@ from ._capi import (
     ACTS_MF16A,
     DEVICE_CPU,
     DEVICE_CUDA,
+    DTYPE_F16,
+    DTYPE_F32,
     KERNEL_AUTO,
     KERNEL_REFERENCE,
     LAYOUT_DWORD,
     LAYOUT_LANE,
     OUT_MF16,
     OUT_MF16A,
+    TENSOR_AUTO_SCALE,
+    TENSOR_FORMATS,
     ActsInfo,
     MFError,
     Options,
     Output,
+    TensorInfo,
     WeightsInfo,
     check,
     lib,
@@ -44,6 +50,7 @@ __all__ = [
     "Acts",
     "MFError",
     "Result",
+    "Tensor",
     "Weights",
     "gemm",
     "has_cuda",
@@ -294,6 +301,123 @@ class Acts(_Tensor):
         return (
             f"mf.Acts({'MF16-A' if i.width == 16 else 'MF8-A'}, "
             f"{i.rows} x {i.cols}, kx = {i.kx})"
+        )
+
+
+class Tensor:
+    """A general MF tensor: rows x cols elements of one of the formats MF4, MF6,
+    MF8 or MF16 in profile Q or U, a tensor exponent, and optionally a 16-bit
+    multiplier for every block of values of a row. It is a weight or an
+    activation: `mf.torch` takes it as the weight of `F.linear` against MF-A
+    activations. The tensor is in memory of the library (a copy of the values);
+    it runs on a CUDA device without blocks, and with blocks on the CPU."""
+
+    _FORMATS = TENSOR_FORMATS
+    _free = lib.mf_tensor_free
+
+    def __init__(self, handle):
+        self._h = handle
+
+    def __del__(self):
+        if getattr(self, "_h", None):
+            type(self)._free(self._h)
+            self._h = None
+
+    @classmethod
+    def __torch_function__(cls, func, types, args=(), kwargs=None):
+        # a tensor-like object for PyTorch, so that mf.torch can take it as the
+        # weight of F.linear against Acts; nothing else is defined on it
+        import torch
+
+        if func is not torch.nn.functional.linear:
+            return NotImplemented
+        from . import torch as mft
+
+        return mft.Acts.__torch_function__(func, types, args, kwargs or {})
+
+    def __reduce__(self):
+        raise TypeError("an MF tensor has no serialized bytes yet")
+
+    @classmethod
+    def from_values(cls, x, format="mf8u", scale=None, block=0):
+        """Quantizes rows x cols values (a 2-D array as for `Weights.encode`;
+        float64 is rounded to float32) to the nearest nodes of `format`
+        ("mf4q", "mf4u", "mf6q", "mf6u", "mf8q", "mf8u", "mf16q" or "mf16u"),
+        ties toward the smaller magnitude. scale: the tensor exponent, -160 to
+        160 (None: the smallest at which the largest value, or with blocks the
+        largest block, does not saturate). block: 0 for one exponent for the
+        tensor, or a multiple of 8 (the values of a block of a row then have a
+        multiplier of their own). A NaN becomes the code 0 and an infinity
+        saturates; `flags` says so."""
+        if format not in cls._FORMATS:
+            raise ValueError(f"Tensor: format is one of {cls._FORMATS}")
+        scale = (
+            TENSOR_AUTO_SCALE
+            if scale is None
+            else _integer(scale, "scale", -160, 160)
+        )
+        block = _integer(block, "block", 0, 2**31 - 1)
+        a = np.ascontiguousarray(_array(x, "x"), dtype=np.float32)
+        h = ctypes.c_void_p()
+        check(
+            lib.mf_tensor_from_values(
+                a.ctypes.data,
+                DTYPE_F32,
+                a.shape[0],
+                a.shape[1],
+                cls._FORMATS.index(format),
+                scale,
+                block,
+                ctypes.byref(h),
+            )
+        )
+        return cls(h)
+
+    @property
+    def info(self):
+        i = TensorInfo()
+        check(lib.mf_tensor_get_info(self._h, ctypes.byref(i)))
+        return i
+
+    shape = property(lambda self: (self.info.rows, self.info.cols))
+    format = property(lambda self: self._FORMATS[self.info.format])
+    scale = property(lambda self: self.info.scale)
+    block = property(lambda self: self.info.block)
+    flags = property(lambda self: self.info.flags)
+
+    def values(self, dtype=np.float32):
+        """The values, rows x cols float32 or float16: each is computed
+        exactly and rounded to nearest even."""
+        kind = {np.float32: DTYPE_F32, np.float16: DTYPE_F16}.get(
+            np.dtype(dtype).type
+        )
+        if kind is None:
+            raise ValueError("Tensor.values: dtype is float32 or float16")
+        out = np.empty(self.shape, dtype)
+        check(lib.mf_tensor_to_values(self._h, kind, out.ctypes.data))
+        return out
+
+    def requantize(self, format, scale):
+        """The tensor in another format and exponent (-160 to 160): the exact
+        values, rounded once. The result has no blocks."""
+        if format not in self._FORMATS:
+            raise ValueError(f"Tensor: format is one of {self._FORMATS}")
+        h = ctypes.c_void_p()
+        check(
+            lib.mf_tensor_requantize(
+                self._h,
+                self._FORMATS.index(format),
+                _integer(scale, "scale", -160, 160),
+                ctypes.byref(h),
+            )
+        )
+        return Tensor(h)
+
+    def __repr__(self):
+        i = self.info
+        return (
+            f"mf.Tensor({self._FORMATS[i.format]}, {i.rows} x {i.cols}, "
+            f"scale {i.scale}, blocks of {i.block})"
         )
 
 

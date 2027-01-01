@@ -351,6 +351,56 @@ stream completion. See
 
 NaN or infinity in `Acts.from_float` raises `mf.MFError` for `kx=None` on both devices, and for a given `kx` on the CPU. On CUDA with a given `kx` the values are not checked, and the code of a non-finite value is not defined; give finite input.
 
+## MF tensors as weights
+
+`mf.Tensor` ([python.md](python.md#tensor)) is the weight of `F.linear` too: `F.linear(acts, tensor)` with `acts` an `Acts` gives the exact product of the decoded values, rounded once to MF16-A. It is the product of `mf_tensor_linear`: the tensor lives in memory of the library and the product runs on the device of `acts` (the tensor is copied to a device on its first product there). A tensor with blocks runs on the CPU only; on a CUDA device it raises `mf.MFError`. The output scale is chosen from the result (`ko` of `None`: the call reads it back and waits). `bias` is not supported, and the tensor has no other operations: they raise `TypeError`. A tensor is not a PyTorch tensor, so `Linear`, `convert` and `state_dict` do not take it.
+
+## Examples
+
+The scripts in [examples/](../examples/) run a model of the Llama architecture
+(the configuration of Llama 3.2 1B, 3.2 3B or 3.1 8B with `--config`: grouped-query
+attention, RoPE with Llama 3 scaling, RMSNorm, SwiGLU) on random weights. The
+weights are a stand-in for a checkpoint, so what they show is the datapath, its
+cost and what a format loses, not the quality of a trained model. Every script
+takes `--device cpu` or `--device cuda:N`, and `--layers 2` is a quick run. The
+shared model and the formats are in
+[examples/llama_model.py](../examples/llama_model.py).
+
+A format is named by a string: `bsmf4:8` (BSMF weights, 4 bits, blocks of 8),
+`mf6u:32` (a general [`mf.Tensor`](python.md#tensor) with a multiplier per 32
+values; `mf8u:0` has none) or the name of a type of llama.cpp (`q4_K`, `q6_K`,
+`q8_0`, `nvfp4`, ...), which needs `--llama-bin`, the binary of a llama.cpp
+build or its directory: the quantizers and the kernels come from the
+libggml-base and backend libraries beside it. The formats of MF run on MF-A
+activations of 16 or 8 bits (`--acts`); MF8-A is what the inputs of the products
+are rounded to through float, an explicit cast. RoPE and attention
+(`F.scaled_dot_product_attention`) run in float between two explicit casts in
+every format, because MF has no product of two activation tensors yet.
+
+- [examples/forward.py](../examples/forward.py) is the prefill of the model in
+  one format (`--format bsmf6:16`, `--acts 16`). The norms, products, SwiGLU and
+  residual sums are kernels of the library, on the CUDA device when there is
+  one. The weights are quantized layer by layer on the host; the time printed is
+  that of the layers.
+- [examples/compare.py](../examples/compare.py) runs the same model in several
+  formats (`--formats bsmf4:8,mf4u:32,q4_K,nvfp4`) and in float, and prints the
+  difference of the hidden states from float after every layer, and a table of
+  bits per weight, quantization time, time of the products, and the difference
+  of the hidden state, of the logits and of the predicted token from float.
+  `--llama-device` picks the backend of ggml.
+- [examples/bench.py](../examples/bench.py) measures the products of a linear
+  layer in the given formats for the matrix shapes of the model (`--shapes`
+  gives others) with resident weights and without attention, for a decode
+  (1 token) and a prefill (128, `--tokens 1,128`): microseconds per product,
+  Gop/s and GB/s of weights read. It times the public call `F.linear(acts, weights)` for
+  MF and the graph of the products in the backend of ggml for llama.cpp; the
+  docstring says what each one includes.
+- [examples/train.py](../examples/train.py) trains a small classifier with float
+  master weights that are encoded at every forward: the backward pass is a
+  straight-through estimator written in the script (not an exact derivative of
+  rounding, and not a gradient of the native operations), after which the
+  trained weights are served by `Linear`.
+
 ## Tests
 
 `tests/python/t_torch.py` (ctest `python_t_torch`) checks `mf.torch`: the encoders against the host encoders of `mf`; `F.linear` against `mf.gemm`, and a chain of layers (the output of one as the input of the next), on the CPU and on CUDA with the same bits; the casts, views, `select`, `slice` and `cat`; that the unsupported operations raise; `Linear` with float and `Acts` inputs and its gradients; `state_dict` with the calibration; that a call on another CUDA device leaves the current device as it was. Run it with

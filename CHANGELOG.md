@@ -1,5 +1,36 @@
 # Changelog
 
+## 3.1.0
+
+- Native MF-A nonlinear functions, softmax, RMSNorm and fused SwiGLU through
+  C++, CUDA, C and Python/PyTorch, with deterministic integer approximations.
+- AVX2 SiLU/SwiGLU and CUDA integer function chains with independent references.
+- Reworked BSMF CUDA GEMM staging over packed activation codes, centered int16
+  lanes with dp2a and format-derived accumulator bounds.
+- Lazy activation planes, stream/device workspace caches, explicit cache trim
+  and caller-owned CUDA linear workspace for graph capture.
+- PyTorch leading-dimension operations and versioned serialized host weights;
+  changing output scales retains native weight handles.
+- Zero PyTorch output scale padding for deterministic serialized CUDA results.
+- BSMF encoder: a float32 search on AVX2 with bounds that skip the codes that
+  cannot win, a start from the range that wins on the weights of language
+  models, and the range of a large tensor chosen on a sample of its rows. The
+  header, tensor scale and steps are unchanged. The code of the scale of each
+  row is chosen by the error, within two steps of the reference's rule. The fit
+  of the steps of profile Q runs on the same search, its candidates in
+  parallel. The bytes are the same on every CPU and thread count.
+- Python: `mf.Tensor`, the general MF tensors (MF4/6/8/16, profiles U and Q,
+  tensor exponent, optional block multipliers) with quantization, values and
+  requantization, and `F.linear(acts, tensor)` in `mf.torch` for their product
+  with MF-A activations.
+- Examples: a forward pass of a Llama-architecture model on MF-A activations
+  (`examples/forward.py`), its comparison with float and with the quants of
+  llama.cpp (`examples/compare.py`), the speed of the products in the formats
+  given (`examples/bench.py`) and quantization-aware training with float master
+  weights (`examples/train.py`).
+- Separate installed shared/core and static dependencies, restricted-package
+  consumers, expanded diagnostics, documentation and issue templates.
+
 ## 3.0.1
 
 - PyTorch: normalize row slices, including negative bounds and empty results;

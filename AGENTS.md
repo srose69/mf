@@ -62,7 +62,7 @@ their own arithmetic, packing or device plumbing.
 | [include/mf/mf.h](include/mf/mf.h) | Public C ABI: opaque objects, caller-owned buffers, status codes, flags, devices and streams. |
 | [include/mf/cuda.hpp](include/mf/cuda.hpp), [include/mf/cuda/](include/mf/cuda/) | CUDA product API, device ownership, codec, MF-A operations and explicit linear workspace. |
 | [kernels/reference/](kernels/reference/) | Scalar integer references, exact products, rounding and deterministic approximations of nonlinear functions. |
-| [kernels/cpu/](kernels/cpu/), [kernels/cpu/intel/](kernels/cpu/intel/) | CPU dispatch and optimized format decoders, integer math and GEMM/GEMV drivers. |
+| [kernels/cpu/](kernels/cpu/), [kernels/cpu/intel/](kernels/cpu/intel/) | CPU dispatch and optimized format decoders, integer math, GEMM/GEMV drivers and the AVX2 search of the BSMF encoder ([kernels/reference/bsmf_search.hpp](kernels/reference/bsmf_search.hpp) is its scalar reference). |
 | [kernels/cuda/formats/](kernels/cuda/formats/), [kernels/cuda/common/](kernels/cuda/common/) | Device operand representations, packing, bounded arithmetic, PTX helpers and synchronization. |
 | [kernels/cuda/dp4a/](kernels/cuda/dp4a/) | Integer GEMM/GEMV algorithms, operand staging, accumulation, epilogues and tuning. |
 | [kernels/cuda/codec/](kernels/cuda/codec/), [kernels/cuda/math/](kernels/cuda/math/), [kernels/cuda/ops/](kernels/cuda/ops/) | Device conversions, nonlinear arithmetic, elementwise operations and row reductions. |

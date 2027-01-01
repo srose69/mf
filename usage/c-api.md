@@ -73,7 +73,7 @@ are not disabled by either option. See the
 
 | Function | Returns |
 |---|---|
-| `const char* mf_version(void)` | the version of the library as a string, `"3.0.1"`; the pointer is static |
+| `const char* mf_version(void)` | the version of the library as a string, `"3.1.0"`; the pointer is static |
 | `int mf_has_cuda(void)` | 1 if the library contains the CUDA kernels and at least one visible device has compute capability 6.1 or newer, otherwise 0 |
 
 `mf_has_cuda` honours `CUDA_VISIBLE_DEVICES`. `mf_options.cuda_device` selects
@@ -153,8 +153,11 @@ The encoder rounds every element to the nearest node of its lattice, ties toward
 the smaller magnitude. The row scale puts the largest block of a row on the top
 node, and the range `q` and the relative code of every block are chosen for the
 smallest squared error. With profile Q and no steps the table is found by a
-deterministic search on a sample of at most 32 rows and 512 columns. The bytes
-equal those of the Python reference encoder in `tests/reference`.
+deterministic search on a sample of at most 32 rows and 512 columns. The header,
+the tensor scale and the steps equal those of the Python reference encoder in
+`tests/reference`; the row codes are its rule's or one or two steps from it where
+that lowers the error; the squared error is within a tolerance of the
+reference's ([formats.md](formats.md#encoder)).
 
 `mf_weights_decode` computes `K * T` as an integer and
 `scale = double(Q) * double(t) / 256`, then `double(K * T) * scale` in double,

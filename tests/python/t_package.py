@@ -8,6 +8,7 @@ clips nothing, and the errors.
 Usage: MF_LIBRARY=<build>/libmf.so PYTHONPATH=python
 python3 tests/python/t_package.py   (ctest: python_t_package)
 """
+
 import os, sys
 import numpy as np
 
@@ -16,7 +17,7 @@ sys.path.insert(
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "reference"),
 )
 import mf
-from bsmf_bytes import DWORD, decode, decode_int, encode
+from bsmf_bytes import DWORD, decode, decode_int, encode, same_quality
 
 fails = cases = 0
 
@@ -37,9 +38,10 @@ for width, block in ((4, 8), (4, 16), (6, 32), (8, 16), (8, 32)):
     W = rng.laplace(size=(M, K)) * np.exp(rng.normal(0, 1, (M, 1)))
     X = rng.standard_normal((N, K)) * 2
     w = mf.Weights.encode(W, width, block)
+    reason = same_quality(w.to_bytes(), encode(W, block, width, DWORD), W)
     check(
-        w.to_bytes() == encode(W, block, width, DWORD),
-        f"BSMF{width} b{block}: the bytes differ from the reference encoder",
+        reason is None,
+        f"BSMF{width} b{block}: worse than the reference encoder: {reason}",
     )
     check(
         (w.width, w.block, w.shape) == (width, block, (M, K))
@@ -54,11 +56,13 @@ for width, block in ((4, 8), (4, 16), (6, 32), (8, 16), (8, 32)):
         mf.Weights.from_bytes(w.to_bytes()).to_bytes() == w.to_bytes(),
         "the bytes of the weights load back",
     )
-    check(
-        mf.Weights.encode(W.astype(np.float32), width, block).to_bytes()
-        == encode(W.astype(np.float32).astype(np.float64), block, width, DWORD),
-        "float32 input",
+    W32 = W.astype(np.float32).astype(np.float64)
+    reason = same_quality(
+        mf.Weights.encode(W.astype(np.float32), width, block).to_bytes(),
+        encode(W32, block, width, DWORD),
+        W32,
     )
+    check(reason is None, f"float32 input: {reason}")
     for xw in (8, 16):
         name = f"MF{xw}-A"
         x = mf.Acts.encode(X, width=xw)
@@ -256,6 +260,72 @@ for value in (1e-40, 1e100):
             e.status == mf._capi.ERROR_ARGUMENT and "scale" in str(e),
             "unrepresentable tensor scale status",
         )
+# MF tensors (mf_tensor): the conversions and the errors of the binding
+rng_t = np.random.default_rng(5)
+Wt = (rng_t.standard_normal((48, 128)) * 0.02).astype(np.float32)
+# the largest relative error of each format on Gaussian values, with blocks of
+# 16 (MF16 also without)
+bounds = {
+    "mf4q": 0.20, "mf4u": 0.12, "mf6q": 0.06, "mf6u": 0.04,
+    "mf8q": 0.04, "mf8u": 0.01, "mf16q": 1e-3, "mf16u": 1e-3,
+}  # fmt: skip
+for fmt, bound in bounds.items():
+    for block in (16, 0) if fmt.startswith("mf16") else (16,):
+        t = mf.Tensor.from_values(Wt, fmt, block=block)
+        v = t.values()
+        err = float(np.linalg.norm(v - Wt) / np.linalg.norm(Wt))
+        check(
+            t.shape == Wt.shape
+            and t.format == fmt
+            and t.block == block
+            and -160 <= t.scale <= 160
+            and v.dtype == np.float32
+            and err < bound,
+            f"MF tensor {fmt} block {block}: shape, format or error {err:.4g}",
+        )
+        check(
+            np.array_equal(t.values(np.float16), v.astype(np.float16)),
+            f"MF tensor {fmt} block {block}: float16 values",
+        )
+# without blocks the nodes are fixed by the format and the exponent: the values
+# that a tensor holds quantize to themselves
+for fmt in bounds:
+    t = mf.Tensor.from_values(Wt, fmt)
+    again = mf.Tensor.from_values(t.values(), fmt, scale=t.scale)
+    check(
+        np.array_equal(again.values(), t.values()),
+        f"MF tensor {fmt}: the values are not fixed",
+    )
+f8 = mf.Tensor.from_values(Wt, "mf8u")
+same = f8.requantize("mf8u", f8.scale)
+check(
+    np.array_equal(same.values(), f8.values()) and same.block == 0,
+    "MF tensor requantized to its own format and exponent",
+)
+big = mf.Tensor.from_values(
+    np.full((2, 32), 1e9, np.float32), "mf8u", scale=-10
+)
+check(big.flags & 2, "MF tensor: a saturated value does not set the flag")
+bad = np.ones((2, 32), np.float32)
+bad[0, 0] = np.nan
+check(
+    mf.Tensor.from_values(bad, "mf8u").values()[0, 0] == 0
+    and mf.Tensor.from_values(bad, "mf8u").flags & 1,
+    "MF tensor: a NaN is not the code 0 with the flag",
+)
+for what, call in (
+    ("format", lambda: mf.Tensor.from_values(Wt, "mf5u")),
+    ("block", lambda: mf.Tensor.from_values(Wt, "mf8u", block=12)),
+    ("scale", lambda: mf.Tensor.from_values(Wt, "mf8u", scale=161)),
+    ("rank", lambda: mf.Tensor.from_values(Wt[0], "mf8u")),
+    ("dtype of the values", lambda: f8.values(np.float64)),
+    ("pickle", lambda: __import__("pickle").dumps(f8)),
+):
+    try:
+        call()
+        check(False, f"MF tensor: an invalid {what} was accepted")
+    except (ValueError, TypeError, mf.MFError):
+        check(True, "")
 print(
     f"package: {cases} checks, {'OK' if not fails else 'FAILED'} "
     f"({fails} failures)"

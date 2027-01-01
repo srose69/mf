@@ -48,7 +48,7 @@ wheel.py-api = "py3"
 cmake.build-type = "Release"
 cmake.version = ">=3.24"
 sdist.include = ["/include", "/kernels", "/src", "/cmake", "/python", "/LICENSE", "/LICENSES", "/LICENSE-EXCEPTIONS", "/COMMERCIAL.md", "/NOTICE"]
-sdist.exclude = ["/old", "/docs", "/build", "/assets", "/bench", "/helpers", "/tools", "/examples", "/tests"]
+sdist.exclude = ["/AGENTS.md", "/old", "/docs", "/build", "/assets", "/bench", "/helpers", "/tools", "/examples", "/tests"]
 
 [tool.scikit-build.cmake.define]
 MF_BUILD_TESTS = "OFF"

@@ -257,6 +257,46 @@ def decode(data):
     return L * (t / 256.0)
 
 
+def error(data, W):
+    """The squared error of the encoding `data` against the weights W."""
+    return float(((decode(data).astype(np.float64) - W) ** 2).sum())
+
+
+def same_quality(got, want, W, rel=1e-3):
+    """Whether the tensor `got` encodes W as well as the reference encoding
+    `want`, and returns the reason when it does not (else None).
+
+    The two must have the same header but the range q, and the same tensor scale
+    and steps. The row codes are the encoder's choice within two steps of the
+    reference's rule (the smallest scale that holds the largest block of the
+    row), like the relative codes and the elements: `got` must decode, and its
+    squared error must not exceed that of `want` by more than the fraction
+    `rel`, or by a rounding of the energy of W."""
+    if not isinstance(got, bytes) or len(got) != len(want):
+        return "not a tensor of the size of the reference"
+    n, b = want[4], want[5]
+    rows, cols = struct.unpack_from("<II", want, 8)
+    g = geometry(n, b, rows, cols, want[21])
+    if got[:6] != want[:6] or got[7:g["rowcode"]] != want[7:g["rowcode"]]:
+        return "the header differs"
+    if not 3 <= got[6] <= 16:
+        return "the range q is outside 3 .. 16"
+    rc = slice(g["rowcode"], g["rowcode"] + rows)
+    moved = np.abs(
+        np.frombuffer(got[rc], np.uint8).astype(int)
+        - np.frombuffer(want[rc], np.uint8).astype(int)
+    )
+    if moved.size and moved.max() > 2:
+        return "a row code is more than two steps from the reference's"
+    try:
+        e_got, e_want = error(got, W), error(want, W)
+    except AssertionError:
+        return "the tensor does not decode"
+    if e_got > e_want * (1 + rel) + 1e-9 * float((W * W).sum()):
+        return f"the squared error {e_got:.6g} exceeds the reference {e_want:.6g}"
+    return None
+
+
 def selftest():
     rng = np.random.default_rng(2)
     ok = True

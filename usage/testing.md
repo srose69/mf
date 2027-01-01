@@ -71,7 +71,8 @@ count.
 | `formats_t_mfw` | the MFW format: both layouts, `RelayoutMfw`, the parser, the lattices of both profiles against the core library |
 | `capi_t_capi` | the C interface, from a C99 program |
 | `capi_t_tensor` | the MF tensors of the C interface: quantizers and values, the exact product against sums in double, coefficients, blocks, flags, `mf_tensor_linear` against the encoding of exact sums, errors |
-| `python_t_bsmf`, `python_t_encode` | the kernels and the encoders, through the C interface, against exact Python integers and the Python reference encoders, byte for byte |
+| `python_t_bsmf`, `python_t_encode` | the kernels and the encoders, through the C interface, against exact Python integers and the Python reference encoders: the activation encoders byte for byte, the BSMF encoder with the same header, tensor scale and steps, row codes within two steps of the reference's and a squared error within a tolerance of it |
+| `cpu_t_encode_search` | the search of the BSMF encoder: the AVX2 kernels and the scalar ones give the same bits, the nearest node is the lattice's for profile U and for tables of profile Q, and the search that skips codes picks what the plain search over 16 codes picks |
 | `python_selftest_mxref`, `python_selftest_bsmf_bytes` | the Python reference implementations (the MXFP4 / NVFP4 schemes, the BSMF byte format) against their own definitions; they do not load the library |
 | `python_t_package`, `python_t_torch` | the package `mf` and `mf.torch` |
 

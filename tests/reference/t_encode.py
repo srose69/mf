@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-MF-Commercial
 # Copyright 2026 Ivan K. (Simple Rose)
-"""The encoders of libmf against the reference encoders in Python, byte for
-byte: BSMF (bsmf_bytes.encode) for every width, kernel and other block sizes,
+"""The encoders of libmf against the reference encoders in Python: BSMF
+(bsmf_bytes.encode) for every width, kernel and other block sizes, with the
+same header, tensor scale, steps and row codes, a tensor that decodes, and a
+squared error within a tolerance of the reference (the search over the relative
+codes and over the range q is the encoder's choice),
 shapes and distributions (row scales over many octaves, zero rows, an all-zero
 tensor, values on the nodes and on the midpoints, float32 inputs, tiny and huge
 magnitudes); the encoders of the activations (MF8-A, MF16-A) are checked
@@ -17,7 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(
     0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "support")
 )
-from bsmf_bytes import decode, encode, element_table, LANE, DWORD
+from bsmf_bytes import decode, encode, element_table, same_quality, LANE, DWORD
 import harness
 
 harness.limit_threads()
@@ -138,10 +141,18 @@ def bsmf_task(task):
     W = weights(dist, rows, cols, b, w, np.random.default_rng(seed))
     got, want = c_bsmf(W, b, w, layout, steps), encode(W, b, w, layout, steps)
     profile = "Q" if steps else "U"
+    # the tensor of at most 2^16 elements is searched over every range: the
+    # same quality as the reference up to float32 rounding; a larger one starts
+    # from the range that wins on the weights of models and may end within a
+    # percent of it
+    reason = same_quality(
+        got, want, W, rel=1e-3 if W.size <= 1 << 16 else 2e-2
+    )
     check(
-        got == want,
+        reason is None,
         f"BSMF{w} b={b} {rows}x{cols} {dist} layout {layout} "
-        f"profile {profile}: the C++ bytes differ from bsmf_bytes.encode"
+        f"profile {profile}: the C++ tensor is not as good as "
+        f"bsmf_bytes.encode: {reason}"
         + ("" if isinstance(got, bytes) else f" (status {got})"),
     )
 
@@ -174,6 +185,10 @@ def main():
                     tasks.append(
                         (w, b, rows, cols, dist, DWORD, steps_q, len(tasks))
                     )
+    # a tensor of more than 2^20 elements chooses its range q on a sample of its
+    # rows: one such tensor for each width, against the exhaustive reference
+    for w in (4, 6, 8):
+        tasks.append((w, 16, 1152, 1024, "gauss", DWORD, None, len(tasks)))
     pool.run(bsmf_task, tasks)
     print(
         f"BSMF encoder: {len(tasks)} tensors, "

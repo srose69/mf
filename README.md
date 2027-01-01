@@ -83,7 +83,7 @@ pip install "multifloat[torch]"      # with the PyTorch integration
 ```
 
 The package installs as `multifloat` and imports as `mf` (Python 3.9 or newer,
-NumPy 1.22 or newer). The published 3.0.1 wheel for Linux x86-64
+NumPy 1.22 or newer). The published 3.1.0 wheel for Linux x86-64
 (`manylinux_2_26` / `manylinux_2_28`, glibc 2.26 or newer) holds the CPU kernels of every
 format (AVX2 and FMA, checked at run time) and the CUDA kernels (sm_61, and the
 PTX for newer devices; it needs the NVIDIA driver, not the toolkit). On any
@@ -329,7 +329,8 @@ src/                   libmf: encoders, C interface, CUDA host code
 python/mf/             the Python package and mf.torch
 tests/  bench/         tests and benchmarks
 helpers/               diagnostic tools for the CUDA kernels
-examples/              a quick start in Python
+examples/              Python: a quick start, forward, compare and bench of a
+                       Llama-architecture model, training
 usage/                 the documentation pages
 TODO.md                what the library does not do yet
 ```
