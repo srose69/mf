@@ -26,11 +26,15 @@
 #include <cstdint>
 
 #include "mf/cuda/tensors.hpp"
+#include "mf/ops.hpp"
 
 namespace mf::cuda {
 
+// Waits for the current device and releases its cached stream workspaces.
+void TrimWorkspace();
+
 // The element types of the floating-point buffers of the caller.
-enum class Dtype : int { kF32 = 0, kF16 = 1, kBf16 = 2 };
+enum class Dtype : uint8_t { kF32 = 0, kF16 = 1, kBf16 = 2 };
 
 // An MF-A tensor in device memory: rows x cols values of `width` bits (8:
 // MF8-A, 16: MF16-A) with the exponent kx. The rows of codes are
@@ -74,8 +78,8 @@ void CastActs(const ActRef& x, Dtype type, void* out, cudaStream_t stream);
 void CastWeights(const DeviceWeights& w, Dtype type, void* out,
                  cudaStream_t stream);
 
-// Returns the largest sum over a row of x of |K| mu 2^x (ActivationL1 of the
-// host). Reads a result back, so it waits for `stream`.
+// Returns the largest row sum of |K| mu 2^e, with e the block exponent
+// from the scale byte (ActivationL1 of the host). Waits for `stream`.
 double ActivationL1(const ActRef& x, cudaStream_t stream);
 
 // Returns e such that every value of x is below 2^e (the order of magnitude of
@@ -104,10 +108,58 @@ void Multiply(const ActRef& a, const ActRef& b, ActRef& y, int ko,
 void Linear(const DeviceWeights& w, const ActRef& x, ActRef& y, int ko,
             cudaStream_t stream);
 
+// Caller-owned, 16-byte-aligned device memory for the activation planes.
+// Keep it alive through stream completion and any replay of a graph using it.
+struct LinearWorkspace {
+  void* data = nullptr;
+  size_t bytes = 0;
+};
+// Bytes for the planes of x, or zero when BSMF uses only the packed-code tile.
+// The cached overloads refuse graph capture; use caller storage for graphs.
+size_t LinearWorkspaceBytes(const DeviceWeights& w, const ActRef& x);
+size_t LinearWorkspaceBytes(const DeviceMfw& w, const ActRef& x);
+void Linear(const DeviceWeights& w, const ActRef& x, ActRef& y, int ko,
+            LinearWorkspace workspace, cudaStream_t stream);
+
+// The functions of a layer on MF-A tensors (mf/ops.hpp), the same bits as on
+// the host: y = f(x), or f(x, x2) for the functions of two tensors of one
+// shape, rounded once into MF16-A with the output scale 2^ko (y.kx = ko). y is
+// MF16-A of the shape of x (cols % 32 == 0), in the buffers of the caller; the
+// operands are MF8-A or MF16-A in any pair. With ko = kAutoOutputScale the
+// function chooses the scale from its results: it runs twice and waits for
+// `stream`. `flags` (may be null) receives kFlagInvalid, kFlagOverflow; they
+// are read back, so the call waits too.
+//
+//   mf::cuda::Apply(mf::Function::kGelu, x, y, ko, nullptr, stream);
+//   mf::cuda::SwiGlu(gate, up, y, ko, stream);
+using mf::Function;
+using mf::kAutoOutputScale;
+void Apply(Function function, const ActRef& x, const ActRef& x2, ActRef& y,
+           int ko, unsigned* flags, cudaStream_t stream);
+inline void Apply(Function function, const ActRef& x, ActRef& y, int ko,
+                  unsigned* flags, cudaStream_t stream) {
+  Apply(function, x, ActRef{}, y, ko, flags, stream);
+}
+inline void SwiGlu(const ActRef& gate, const ActRef& up, ActRef& y, int ko,
+                   cudaStream_t stream) {
+  Apply(Function::kSwiGlu, gate, up, y, ko, nullptr, stream);
+}
+inline void Silu(const ActRef& x, ActRef& y, int ko, cudaStream_t stream) {
+  Apply(Function::kSilu, x, y, ko, nullptr, stream);
+}
+
+// Computes y = x gain / sqrt(mean of x^2 along the row + eps), eps =
+// eps_mantissa 2^eps_exponent positive, gain a tensor of one row of the
+// columns of x: as Apply.
+void RmsNorm(const ActRef& x, const ActRef& gain, uint32_t eps_mantissa,
+             int eps_exponent, ActRef& y, int ko, cudaStream_t stream);
+
 // The same for MF weights without blocks (formats/mfw.hpp): y = x W^T with the
 // kernels of the width and the profile of `w`.
 void LinearMfw(const DeviceMfw& w, const ActRef& x, ActRef& y, int ko,
                cudaStream_t stream);
+void LinearMfw(const DeviceMfw& w, const ActRef& x, ActRef& y, int ko,
+               LinearWorkspace workspace, cudaStream_t stream);
 
 }  // namespace mf::cuda
 

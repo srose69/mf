@@ -2,13 +2,14 @@
 // Copyright 2026 Ivan K. (Simple Rose)
 // The device versions of the MF16-A scale rule (Mf16aNeed) and of the division
 // rounding (RoundMf16Div) against the host ones, on random values, on the
-// boundaries of the scale rule and on the ties of the rounding; and the two
-// int8 planes of every MF8 code (mf::cuda::SplitK). Run on one device:
-// CUDA_VISIBLE_DEVICES=<id>.
+// boundaries of the scale rule and on the ties of the rounding; and the
+// centering of the MF16 codes that the GEMM tile reads (CenterMf16Pair), for
+// every code. Run on one device: CUDA_VISIBLE_DEVICES=<id>.
 #include <cstdio>
 #include <random>
 #include <vector>
 
+#include "kernels/cuda/formats/packed.cuh"
 #include "mf/cuda.hpp"
 using namespace mf;
 struct VecA {
@@ -25,6 +26,11 @@ __global__ void AUnitKernel(const VecA* v, size_t n, uint32_t* need,
   need[i] = Mf16aNeed((u128(uint64_t(v[i].hi)) << 64) | u128(v[i].lo), v[i].e);
   code[i] = RoundMf16Div(num, v[i].e, v[i].mu);
 }
+__global__ void CenteredUnitKernel(uint32_t* out) {
+  const uint32_t c = blockIdx.x * blockDim.x + threadIdx.x;
+  const uint32_t other = (c * 257 + 12345) & 65535;
+  out[c] = cuda::kernels::CenterMf16Pair(c | (other << 16));
+}
 int main() {
   size_t fails = 0;
   int dev = 0;
@@ -32,20 +38,31 @@ int main() {
   cudaDeviceProp p{};
   MF_CUDA_CHECK(cudaGetDeviceProperties(&p, dev));
   printf("device: %s\n", p.name);
-  // the two int8 planes of every MF8 code: x0 + 2 x1 = K, both within int8
   {
-    const Lut lut = MakeLut(8);
+    uint32_t* device = nullptr;
+    MF_CUDA_CHECK(cudaMalloc(&device, 65536 * sizeof(uint32_t)));
+    CenteredUnitKernel<<<256, 256>>>(device);
+    MF_CUDA_CHECK(cudaGetLastError());
+    std::vector<uint32_t> got(65536);
+    MF_CUDA_CHECK(cudaMemcpy(got.data(), device, got.size() * sizeof(uint32_t),
+                             cudaMemcpyDeviceToHost));
+    MF_CUDA_CHECK(cudaFree(device));
     bool ok = true;
-    for (const auto k : lut.v) {
-      int8_t x0 = 0, x1 = 0;
-      cuda::SplitK(k, x0, x1);
-      ok &= (x0 + 2 * x1 == k) && x0 >= -127 && x1 >= -127;
+    for (uint32_t c = 0; c < 65536; ++c) {
+      for (int h = 0; h < 2; ++h) {
+        const uint32_t code = h == 0 ? c : (c * 257 + 12345) & 65535;
+        const int sign = (code & 32768) != 0 ? -1 : 1;
+        const int centered = static_cast<int16_t>(got[c] >> (16 * h));
+        ok &= centered + 32767 * sign ==
+              sign * static_cast<int>(Mf16K(code & 32767));
+      }
     }
     if (!ok) {
       ++fails;
-      printf("FAIL plane split\n");
-    } else
-      printf("plane split: all 256 codes OK\n");
+      printf("FAIL centered packed MF16\n");
+    } else {
+      printf("centered packed MF16: all 65536 codes in both halves OK\n");
+    }
   }
   std::mt19937_64 g(11);
   std::vector<VecA> v;

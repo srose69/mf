@@ -41,7 +41,10 @@ MF_DEVICE uint32_t ElementCode(const uint8_t* row, int width, unsigned col) {
   const unsigned chunk = col / 32;
   const unsigned bit = (col % 32) * static_cast<unsigned>(width);
   const uint32_t* words = reinterpret_cast<const uint32_t*>(
+      // The offset stays far below 2^32: a 32-bit multiply is enough.
+      // NOLINTBEGIN(bugprone-implicit-widening-of-multiplication-result)
       row + chunk * 32u * 4u * static_cast<unsigned>(width));
+  // NOLINTEND(bugprone-implicit-widening-of-multiplication-result)
   // The words of the chunk are those of its row in layout kLane.
   uint32_t code = words[bit / 32] >> (bit % 32);
   if (bit % 32 + static_cast<unsigned>(width) > 32) {
@@ -85,8 +88,11 @@ __global__ void CastWeights(WeightData data, WeightShape shape, void* out) {
   const unsigned row = static_cast<unsigned>(i / shape.cols);
   const unsigned col = static_cast<unsigned>(i % shape.cols);
   const uint8_t* row_elements =
+      // The offset stays far below 2^32: a 32-bit multiply is enough.
+      // NOLINTBEGIN(bugprone-implicit-widening-of-multiplication-result)
       data.elements + (row / 32) * 32u * shape.element_stride +
       (row % 32) * 4u * static_cast<unsigned>(shape.width);
+  // NOLINTEND(bugprone-implicit-widening-of-multiplication-result)
   const uint32_t code = ElementCode(row_elements, shape.width, col);
   const uint32_t sign = 1u << (shape.width - 1);
   const int m = static_cast<int>(code & (sign - 1));

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-MF-Commercial
 // Copyright 2026 Ivan K. (Simple Rose)
 //
-// BSMF6 weights (formats/bsmf6.hpp). The sums can exceed 16 bits, so the
-// weighting takes the 32-bit product.
+// BSMF6 weights (formats/bsmf6.hpp). The lattice integers are at most 42, so
+// the sums can exceed 16 bits and the weighting takes the 32-bit product.
 #ifndef MF_KERNELS_CUDA_FORMATS_BSMF6_CUH_
 #define MF_KERNELS_CUDA_FORMATS_BSMF6_CUH_
 
@@ -15,12 +15,7 @@ namespace mf::cuda::kernels {
 
 template <>
 struct WeightFormat<6> {
-  static constexpr bool kWideFold = false;
-  static constexpr bool kHalfSums = false;
-
-  MF_DEVICE static int Weight(int acc, int d0, int d1, int ta) {
-    return acc + (d0 + (d1 << 1)) * ta;
-  }
+  static constexpr long long kKmax = 42;
 };
 
 }  // namespace mf::cuda::kernels

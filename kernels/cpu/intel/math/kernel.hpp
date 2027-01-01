@@ -50,8 +50,10 @@ template <class Shape>
 inline void AccumulateSums(const int64_t* c, int64_t* lo, int64_t* hi) {
   for (int r = 0; r < Shape::kRowVectors; ++r) {
     for (int t = 0; t < Shape::kTokens; ++t) {
-      const size_t offset = t * kRowGroup + r * kVectorRows;
-      const int64_t* s = c + (r * Shape::kTokens + t) * kVectorRows;
+      const size_t offset = static_cast<size_t>(t) * kRowGroup +
+                            static_cast<size_t>(r) * kVectorRows;
+      const int64_t* s =
+          c + static_cast<size_t>(r * Shape::kTokens + t) * kVectorRows;
       if constexpr (Shape::kSums128) {
         Add128(lo + offset, hi + offset, s);
       } else {
@@ -70,15 +72,17 @@ inline void RunKernel(const WeightPanels& panels,
                       const PackedActs<kActWidth>& acts, size_t token0,
                       const KRange& k, int64_t* lo, int64_t* hi) {
   using Shape = ShapeOf<Weights, kActWidth, kRowVecs, kTokenCount>;
-  KernelOperands<kTokenCount> ops;
+  KernelOperands<kTokenCount> ops{};
   ops.weights = panels.weights;
   ops.scales = panels.scales;
   for (int t = 0; t < kTokenCount; ++t) {
-    ops.acts[t] = acts.Pairs(token0 + t, k.Pair0());
-    ops.multipliers[t] = acts.Multipliers(token0 + t, k.chunk0);
+    ops.acts[t] = acts.Pairs(token0 + static_cast<size_t>(t), k.Pair0());
+    ops.multipliers[t] =
+        acts.Multipliers(token0 + static_cast<size_t>(t), k.chunk0);
   }
   ops.chunks = k.chunks;
-  alignas(32) int64_t c[kRowVecs * kTokenCount * kVectorRows] = {};
+  alignas(32)
+      int64_t c[static_cast<size_t>(kRowVecs * kTokenCount) * kVectorRows] = {};
   Micro<Shape>(ops, c);
   AccumulateSums<Shape>(c, lo, hi);
 }

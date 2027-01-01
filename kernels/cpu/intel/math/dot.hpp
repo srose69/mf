@@ -111,12 +111,17 @@ struct KernelShape {
   static constexpr size_t kScalePanelWords = ScalePanelWords(kBlocks);
 
   // The int32 accumulators of the chains.
-  using Chains = __m256i[kRowVectors][kTokens][kWeightPlanes][kActPlanes]
-                        [kSubBlocks][kChains];
+  using Chains =
+      __m256i[static_cast<size_t>(kRowVectors)][static_cast<size_t>(kTokens)]
+             [static_cast<size_t>(kWeightPlanes)]
+             [static_cast<size_t>(kActPlanes)][static_cast<size_t>(kSubBlocks)]
+             [static_cast<size_t>(kChains)];
   // The block sums, one vector per (vector of rows, token, half, plane of the
   // weights, plane of the activations).
   using Sums =
-      __m256i[kRowVectors][kTokens][kHalves][kWeightPlanes][kActPlanes];
+      __m256i[static_cast<size_t>(kRowVectors)][static_cast<size_t>(kTokens)]
+             [static_cast<size_t>(kHalves)][static_cast<size_t>(kWeightPlanes)]
+             [static_cast<size_t>(kActPlanes)];
 };
 
 // The operands of a kernel call over `chunks` chunks.
@@ -128,9 +133,9 @@ struct KernelOperands {
   // The T panel of the first vector of rows (wide weights), else null.
   const int32_t* scales;
   // The activation words of each token from the first pair.
-  const int32_t* acts[kTokens];
+  const int32_t* acts[static_cast<size_t>(kTokens)];
   // The multipliers of each token from the first block.
-  const uint64_t* multipliers[kTokens];
+  const uint64_t* multipliers[static_cast<size_t>(kTokens)];
   // The chunks to sum.
   size_t chunks;
 };
@@ -165,21 +170,25 @@ inline void ZeroChains(typename Shape::Chains& chains) {
 // chunk. Pair kp goes to the sub-block kp / kSubPairs and the chain
 // (kp % kSubPairs) % kChains.
 template <class Shape>
-inline void AccumulatePairs(const int32_t* weights,
-                            const int32_t* const (&acts)[Shape::kTokens],
-                            typename Shape::Chains& chains) {
+inline void AccumulatePairs(
+    const int32_t* weights,
+    const int32_t* const (&acts)[static_cast<size_t>(Shape::kTokens)],
+    typename Shape::Chains& chains) {
 #pragma GCC unroll 16
   for (int kp = 0; kp < 16; ++kp) {
     const int s = kp / Shape::kSubPairs;
     const int c = (kp % Shape::kSubPairs) % Shape::kChains;
-    __m256i w[Shape::kRowVectors][Shape::kWeightPlanes];
-    __m256i x[Shape::kTokens][Shape::kActPlanes];
+    __m256i w[static_cast<size_t>(Shape::kRowVectors)]
+             [static_cast<size_t>(Shape::kWeightPlanes)];
+    __m256i x[static_cast<size_t>(Shape::kTokens)]
+             [static_cast<size_t>(Shape::kActPlanes)];
 #pragma GCC unroll 4
     for (int r = 0; r < Shape::kRowVectors; ++r) {
 #pragma GCC unroll 2
       for (int wp = 0; wp < Shape::kWeightPlanes; ++wp) {
-        w[r][wp] = Load(weights + r * Shape::kPanelWords +
-                        (kp * Shape::kWeightPlanes + wp) * kVectorRows);
+        w[r][wp] = Load(weights + static_cast<size_t>(r) * Shape::kPanelWords +
+                        static_cast<size_t>(kp * Shape::kWeightPlanes + wp) *
+                            kVectorRows);
       }
     }
 #pragma GCC unroll 4
@@ -237,7 +246,8 @@ inline void CollapseChains(const typename Shape::Chains& chains,
               if constexpr (Shape::kWide) {
                 const int block = s * Shape::kSubElements / Shape::kBlockSize;
                 const __m256i scale = Load(
-                    scales + r * Shape::kScalePanelWords + block * kVectorRows);
+                    scales + static_cast<size_t>(r) * Shape::kScalePanelWords +
+                    static_cast<size_t>(block) * kVectorRows);
                 total = _mm256_add_epi32(total, _mm256_mullo_epi32(v, scale));
               } else {
                 total = v;
@@ -255,9 +265,10 @@ inline void CollapseChains(const typename Shape::Chains& chains,
 // of weights and activations for each (vector of rows, token, plane product),
 // see AccumulatePairs and CollapseChains for the operands.
 template <class Shape>
-inline void BlockSums(const int32_t* weights, const int32_t* scales,
-                      const int32_t* const (&acts)[Shape::kTokens],
-                      typename Shape::Sums& sums) {
+inline void BlockSums(
+    const int32_t* weights, const int32_t* scales,
+    const int32_t* const (&acts)[static_cast<size_t>(Shape::kTokens)],
+    typename Shape::Sums& sums) {
   typename Shape::Chains chains;
   ZeroChains<Shape>(chains);
   AccumulatePairs<Shape>(weights, acts, chains);
@@ -274,7 +285,8 @@ inline void BlockSums(const int32_t* weights, const int32_t* scales,
 // low dword of its lanes): the shift by 2^8 is a shift of the multiplier (below
 // 2^27), the shift by 2^16 one of the int64 product.
 template <int kWeightPlanes, int kActPlanes>
-inline void AddScaled(const __m256i (&sums)[kWeightPlanes][kActPlanes],
+inline void AddScaled(const __m256i (&sums)[static_cast<size_t>(kWeightPlanes)]
+                                           [static_cast<size_t>(kActPlanes)],
                       __m256i multiplier, int64_t* c) {
   constexpr int kMaxShift = kWeightPlanes + kActPlanes - 2;
   __m256i even = _mm256_setzero_si256();
@@ -307,13 +319,15 @@ inline void AddScaled(const __m256i (&sums)[kWeightPlanes][kActPlanes],
 // tokens to the int64 sums at `c`: eight sums for each (vector of rows,
 // token), at c[(r kTokens + t) 8].
 template <class Shape>
-inline void ScaleBlock(const typename Shape::Sums& sums,
-                       const uint64_t* const (&multipliers)[Shape::kTokens],
-                       size_t chunk, int64_t* c) {
+inline void ScaleBlock(
+    const typename Shape::Sums& sums,
+    const uint64_t* const (&multipliers)[static_cast<size_t>(Shape::kTokens)],
+    size_t chunk, int64_t* c) {
   for (int t = 0; t < Shape::kTokens; ++t) {
     const __m256i m = Load(multipliers[t] + chunk * kMultiplierLanes);
     for (int r = 0; r < Shape::kRowVectors; ++r) {
-      int64_t* sum = c + (r * Shape::kTokens + t) * kVectorRows;
+      int64_t* sum =
+          c + static_cast<size_t>(r * Shape::kTokens + t) * kVectorRows;
       for (int h = 0; h < Shape::kHalves; ++h) {
         AddScaled<Shape::kWeightPlanes, Shape::kActPlanes>(sums[r][t][h], m,
                                                            sum);

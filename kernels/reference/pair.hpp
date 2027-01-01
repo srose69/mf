@@ -88,6 +88,9 @@ inline Exact PairElement(const PairView& p, size_t row, size_t col) {
 inline void RoundToPair(const std::vector<Exact>& v, size_t rows, size_t cols,
                         int ko, const PairOut& out) {
   const int ko_lo = ko - kPairShift;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
   for (size_t n = 0; n < rows; ++n) {
     for (size_t b = 0; b * 32 < cols; ++b) {
       const size_t first = b * 32, count = std::min<size_t>(32, cols - first);
@@ -105,8 +108,12 @@ inline void RoundToPair(const std::vector<Exact>& v, size_t rows, size_t cols,
       for (size_t k = 0; k < count; ++k) {
         const Exact& x = v[n * cols + first + k];
         const int shift = x.e - base;
-        num[k] = shift >= 0 ? x.n * (i128(1) << shift)
-                            : (x.n < 0 ? -((-x.n) >> -shift) : x.n >> -shift);
+        // An element 127 bits or more below the alignment is far under the
+        // precision of the pair.
+        num[k] = shift >= 0     ? x.n * (i128(1) << shift)
+                 : -shift > 126 ? i128(0)
+                 : x.n < 0      ? -((-x.n) >> -shift)
+                                : x.n >> -shift;
         const u128 magnitude =
             num[k] < 0 ? u128(0) - u128(num[k]) : u128(num[k]);
         byte_hi = std::max(byte_hi, Mf16aNeed(magnitude, e_hi + 3));
@@ -118,8 +125,10 @@ inline void RoundToPair(const std::vector<Exact>& v, size_t rows, size_t cols,
         const int x = int(byte_hi >> 3), mu = 8 + int(byte_hi & 7);
         const int64_t kk = int64_t(Mf16K(hi_codes[k] & 0x7FFFu)) * mu;
         const int power = x - e_hi - 3;
-        i128 value =
-            power >= 0 ? i128(kk) * (i128(1) << power) : i128(kk) >> -power;
+        i128 value = kk == 0        ? i128(0)
+                     : power >= 0   ? i128(kk) * (i128(1) << power)
+                     : -power > 126 ? i128(0)
+                                    : i128(kk) >> -power;
         if ((hi_codes[k] & 0x8000u) != 0) value = -value;
         rest[k] = num[k] - value;
         const u128 magnitude =

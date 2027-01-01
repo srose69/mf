@@ -23,10 +23,15 @@ template <class T>
 T* Upload(const T* host, size_t count) {
   T* d = nullptr;
   MF_CUDA_CHECK(cudaMalloc(&d, std::max<size_t>(count * sizeof(T), 1)));
-  if (count) {
-    MF_CUDA_CHECK(
-        cudaMemcpyAsync(d, host, count * sizeof(T), cudaMemcpyHostToDevice, 0));
-    MF_CUDA_CHECK(cudaStreamSynchronize(0));
+  try {
+    if (count) {
+      MF_CUDA_CHECK(cudaMemcpyAsync(d, host, count * sizeof(T),
+                                    cudaMemcpyHostToDevice, 0));
+      MF_CUDA_CHECK(cudaStreamSynchronize(0));
+    }
+  } catch (...) {
+    cudaFree(d);
+    throw;
   }
   return d;
 }
@@ -187,7 +192,8 @@ DeviceMfw& DeviceMfw::operator=(DeviceMfw&& o) noexcept {
   return *this;
 }
 
-DeviceActs::DeviceActs(const ActView& X) {
+DeviceActs::DeviceActs(const ActView& X)
+    : planes_mutex_(std::make_unique<std::mutex>()) {
   if (X.rows < 1 || X.cols % 32)
     throw std::invalid_argument(
         "mf::cuda::DeviceActs:the kernels take rows of a multiple of 32 "
@@ -198,31 +204,27 @@ DeviceActs::DeviceActs(const ActView& X) {
   kx_ = X.kx;
   w_ = X.w;
   xs_stride_ = Align16(X.cols / 32);
-  const Lut lut = MakeLut(8);
-  const size_t plane = X.rows * X.cols, planes = X.w == 16 ? 3 : 2;
-  std::vector<int8_t> x(planes * plane);
-  int8_t* x1 = x.data() + plane;
-  int8_t* x2 = x.data() + 2 * plane;
-  for (size_t n = 0; n < X.rows; ++n)
-    for (size_t k = 0; k < X.cols; ++k) {
-      const size_t i = n * X.cols + k;
-      if (X.w == 16) {
-        const uint32_t c = X.Code(n, k);
-        const int kk = int(Mf16K(c & 0x7FFFu));
-        SplitK16((c & 0x8000u) ? -kk : kk, x[i], x1[i], x2[i]);
-      } else
-        SplitK(lut.v[X.Code(n, k)], x[i], x1[i]);
-    }
   std::vector<uint8_t> xs(xs_stride_ * X.rows, 0);
   for (size_t n = 0; n < X.rows; ++n)
     std::memcpy(xs.data() + n * xs_stride_, X.scale + n * X.sstride,
                 X.cols / 32);
   try {
-    x0_ = Upload(x.data(), x.size());
     xs_ = Upload(xs.data(), xs.size());
+    code_stride_ = X.cols * X.w / 8;
+    std::vector<uint8_t> codes(X.rows * code_stride_);
+    for (size_t n = 0; n < X.rows; ++n) {
+      for (size_t k = 0; k < X.cols; ++k) {
+        const uint32_t c = X.Code(n, k);
+        codes[n * code_stride_ + k * (X.w / 8)] = static_cast<uint8_t>(c);
+        if (X.w == 16) {
+          codes[n * code_stride_ + 2 * k + 1] = static_cast<uint8_t>(c >> 8);
+        }
+      }
+    }
+    codes_ = Upload(codes.data(), codes.size());
   } catch (...) {
-    Release(x0_);
     Release(xs_);
+    Release(codes_);
     throw;
   }
 }
@@ -245,10 +247,26 @@ DeviceActs DeviceActs::Borrow(int8_t* planes, uint8_t* scales, size_t rows,
   x.owned_ = false;
   return x;
 }
+DeviceActs DeviceActs::BorrowCodes(const void* codes, uint8_t* scales,
+                                   size_t rows, size_t cols, size_t code_stride,
+                                   size_t scale_stride, int kx, int width,
+                                   int8_t* planes) {
+  DeviceActs x = Borrow(planes, scales, rows, cols, scale_stride, kx, width);
+  if (codes == nullptr || code_stride < cols * (width / 8) ||
+      reinterpret_cast<uintptr_t>(codes) % 16 != 0 || code_stride % 16 != 0) {
+    throw std::invalid_argument(
+        "mf::cuda::DeviceActs::BorrowCodes:packed code rows of a stride that "
+        "is a multiple of 16 bytes, from an address that is one, are needed");
+  }
+  x.codes_ = const_cast<uint8_t*>(static_cast<const uint8_t*>(codes));
+  x.code_stride_ = code_stride;
+  return x;
+}
 DeviceActs::~DeviceActs() {
   if (owned_) {
     Release(x0_);
     Release(xs_);
+    Release(codes_);
   }
 }
 DeviceActs& DeviceActs::operator=(DeviceActs&& o) noexcept {
@@ -256,9 +274,13 @@ DeviceActs& DeviceActs::operator=(DeviceActs&& o) noexcept {
     if (owned_) {
       Release(x0_);
       Release(xs_);
+      Release(codes_);
     }
     x0_ = std::exchange(o.x0_, nullptr);
+    planes_mutex_ = std::move(o.planes_mutex_);
     xs_ = std::exchange(o.xs_, nullptr);
+    codes_ = std::exchange(o.codes_, nullptr);
+    code_stride_ = o.code_stride_;
     N_ = o.N_;
     K_ = o.K_;
     xs_stride_ = o.xs_stride_;

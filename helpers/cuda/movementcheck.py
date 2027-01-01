@@ -190,6 +190,13 @@ def main() -> int:
     gpu = common.Gpu(args.device)
     ceiling = common.calibration(build, gpu, args.device)
     kernels = common.find_kernels(build, args.filter)
+    if any(k.elementwise for k in kernels):
+        print(
+            "movementcheck: the elementwise kernels (silu, swiglu) are not "
+            "run here: bench/bench_swiglu runs their probes",
+            file=sys.stderr,
+        )
+        kernels = [k for k in kernels if not k.elementwise]
     rows, failing = [], 0
     for kernel in kernels:
         runs = measure(build, kernel, args)

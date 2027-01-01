@@ -2,6 +2,8 @@
 // cppcheck does not know that calling a std::mt19937 advances its state: the generators are taken by reference, a const reference does not compile
 constParameterReference:tests/support/harness.hpp
 constParameterReference:tests/support/random.hpp
+constParameterReference:tests/cpu/t_functions.cpp
+constParameterReference:tests/cpu/t_swiglu_avx2.cpp
 // the thread count of the OpenMP region (num_threads(outer)) is read by the pragma, which cppcheck does not parse
 unreadVariable:tests/support/harness.hpp
 // std::any_of is constexpr only from C++20, and the CUDA sources (nvcc 12.0) are built as C++17; the function is evaluated at compile time

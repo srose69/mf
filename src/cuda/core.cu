@@ -18,6 +18,8 @@ namespace mf::cuda {
 
 namespace kn = mf::cuda::kernels;
 
+void detail::TrimCoreScratch() { core::cuda::TrimScratch(); }
+
 struct DeviceCoreTensor::Impl {
   explicit Impl(const core::Tensor& tensor) : device(tensor) {}
   core::cuda::DeviceTensor device;
@@ -109,7 +111,8 @@ int GemmCoreMf16a(const DeviceCoreTensor& a, const DeviceCoreTensor& b,
   // The exact sums, four 32-bit limbs each, in the workspace of the stream:
   // the lock is held while the kernels are enqueued, which then run in the
   // order of the stream.
-  detail::Workspace& workspace = detail::WorkspaceOf(stream);
+  const auto lease = detail::WorkspaceOf(stream);
+  detail::Workspace& workspace = *lease.workspace;
   const std::lock_guard<std::mutex> lock(workspace.mutex);
   const uint4* sums =
       reinterpret_cast<const uint4*>(workspace.Reserve(count * 16));

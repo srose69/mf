@@ -21,11 +21,13 @@ and `mf.torch` ([torch.md](torch.md)) call this interface.
 | shared library | `target_link_libraries(app PRIVATE mf::shared)` | `libmf.so.3` (soname `libmf.so.<major>`) |
 | static library | `target_link_libraries(app PRIVATE mf::mf)` | `libmf.a` |
 
-A library built with OpenMP (the default when the compiler has it) makes the
-imported targets depend on OpenMP for C++; `find_package(mf)` enables the CXX
-language for a project that has only C. See [build.md](build.md) for
-`find_package(mf)`. All functions are exported with default visibility; a C
-program that uses `libm` links it itself.
+A C-only project can use `find_package(mf REQUIRED COMPONENTS shared)` and
+link `mf::shared` with its C compiler. The shared library carries its runtime
+dependencies; this component does not enable `CXX` or search for OpenMP or
+the CUDA toolkit at configure time. Enable `CXX` in the project and use `COMPONENTS static` to link
+`mf::mf`, whose interface includes the OpenMP and CUDA dependencies of the
+archive when it was built with them. A program that calls functions from
+`libm` links it separately. See [build.md](build.md#install-and-find_package).
 
 ## Conventions
 
@@ -38,8 +40,9 @@ program that uses `libm` links it itself.
 - Sizes are `size_t` counts of elements, rows and columns. `rows` and `cols` of
   a tensor are positive; `cols` is at most 2^20 and `rows` of weights at most
   2^32 - 1.
-- Floating-point inputs of the encoders must be finite. A NaN or an infinity is
-  an error, not a value.
+- Floating-point inputs of the BSMF and MF-A encoders must be finite. A NaN or
+  an infinity is an error there; `mf_tensor_from_values` instead encodes it and
+  sets tensor flags (see [MF tensors](#mf-tensors)).
 - The library keeps no pointer that the caller passes in. Every buffer is read or
   written during the call and stays the caller's; the objects (`mf_weights`,
   `mf_acts`) own copies of what they hold. A device call that is asynchronous
@@ -53,12 +56,18 @@ program that uses `libm` links it itself.
 | Code | Value | Raised when |
 |---|---|---|
 | `MF_OK` | 0 | the call succeeded |
-| `MF_ERROR_ARGUMENT` | 1 | a required pointer is NULL; an enum is out of range; the shape is one the call does not take (width not 4, 6 or 8; block not 8, 16 or 32, or not dividing `cols`; zero `rows` or `cols`; `cols` of an activation tensor not a multiple of 32; operands that differ in `cols` or shape; an output tensor of the wrong width or shape); an input value is not finite; an exponent `kx` is outside the 16-bit range; the exponents of the operands of `mf_add` differ by more than 64; the profile-Q steps contain a 0 or a lattice integer above the limit of the width (127 for width 4, 1440 for widths 6 and 8); the reference kernel is requested on CUDA |
+| `MF_ERROR_ARGUMENT` | 1 | a required pointer is NULL; an enum is out of range; the shape is one the call does not take (width not 4, 6 or 8; block not 8, 16 or 32, or not dividing `cols`; zero `rows` or `cols`; `cols` of an activation tensor not a multiple of 32; operands that differ in `cols` or shape; an output tensor of the wrong width or shape); an input value is not finite; an exponent is outside its documented range; the exponents of the operands of `mf_add` differ by more than 64; the profile-Q steps contain a 0 or a lattice integer above the limit of the width (127 for width 4, 1440 for widths 6 and 8); the reference kernel is requested on CUDA |
 | `MF_ERROR_FORMAT` | 2 | `mf_weights_load` or `mf_acts_load` got bytes that are not a valid tensor: wrong magic, bad header field, truncated data, invalid step table, an unsupported width, block or layout |
-| `MF_ERROR_NOT_BUILT` | 3 | the weight or activation format of the operands is not in this build of the library (`MF_WEIGHTS` / `MF_ACTS`), or `MF_DEVICE_CUDA` is requested from a library without CUDA kernels |
+| `MF_ERROR_NOT_BUILT` | 3 | the BSMF weight or MF-A activation format is absent from this build (`MF_WEIGHTS` / `MF_ACTS`); the requested CUDA path is unavailable, including a CPU-only build; or an MF tensor operation requires AVX2 and FMA on the running CPU |
 | `MF_ERROR_CUDA` | 4 | the CUDA runtime reported an error (an invalid device ordinal, out of device memory, a launch error), or the device has compute capability below 6.1 |
 | `MF_ERROR_MEMORY` | 5 | a host allocation failed |
 | `MF_ERROR_INTERNAL` | 6 | any other exception inside the library |
+
+`MF_WEIGHTS` restricts BSMF product kernels only. `MF_WEIGHTS=none` keeps
+the MFW linear kernels for every weight width (4, 6, 8, 16) and both profiles;
+`MF_ACTS` still restricts their activation inputs. The core MF tensor formats
+are not disabled by either option. See the
+[format availability matrix](cpp.md#format-availability).
 
 ## Version and features
 
@@ -67,10 +76,11 @@ program that uses `libm` links it itself.
 | `const char* mf_version(void)` | the version of the library as a string, `"3.0.1"`; the pointer is static |
 | `int mf_has_cuda(void)` | 1 if the library contains the CUDA kernels and at least one visible device has compute capability 6.1 or newer, otherwise 0 |
 
-`mf_has_cuda` honours `CUDA_VISIBLE_DEVICES`. It does not say which device the
-calls will use; that is `mf_options.cuda_device`. There are no version macros in
-`mf.h`; the C++ header `mf/base.hpp` defines `MF_VERSION_MAJOR`,
-`MF_VERSION_MINOR`, `MF_VERSION_PATCH` and `MF_VERSION_STRING`.
+`mf_has_cuda` honours `CUDA_VISIBLE_DEVICES`. `mf_options.cuda_device` selects
+the device used by a call. Both `<mf/mf.h>` and `<mf/base.hpp>` expose
+`MF_VERSION_MAJOR`, `MF_VERSION_MINOR`, `MF_VERSION_PATCH` and
+`MF_VERSION_STRING` for the headers used to compile the application.
+`mf_version()` reports the version of the loaded library.
 
 ## Enumerations
 
@@ -107,6 +117,24 @@ gives the same bits as the others and is for checking.
 `mf_weights` is an opaque object that owns a copy of the bytes of one BSMF
 tensor and, per CUDA device it ran on, a device copy.
 
+```c
+mf_status mf_weights_encode_f32(const float* w, size_t rows, size_t cols,
+                                int width, int block, mf_layout layout,
+                                mf_profile profile, const uint8_t* steps,
+                                mf_weights** out);
+mf_status mf_weights_encode_f64(const double* w, size_t rows,
+                                size_t cols, int width, int block,
+                                mf_layout layout, mf_profile profile,
+                                const uint8_t* steps, mf_weights** out);
+mf_status mf_weights_load(const void* bytes, size_t size,
+                          mf_weights** out);
+const void* mf_weights_bytes(const mf_weights* w, size_t* size);
+mf_status mf_weights_get_info(const mf_weights* w,
+                              mf_weights_info* info);
+mf_status mf_weights_decode(const mf_weights* w, float* out);
+void mf_weights_free(mf_weights* w);
+```
+
 | Function | Meaning |
 |---|---|
 | `mf_weights_encode_f32`, `mf_weights_encode_f64` | encode `rows x cols` row-major finite values as BSMF of `width` 4, 6 or 8 with blocks of `block` 8, 16 or 32 values (`cols % block == 0`) into a new object `*out` |
@@ -128,8 +156,17 @@ smallest squared error. With profile Q and no steps the table is found by a
 deterministic search on a sample of at most 32 rows and 512 columns. The bytes
 equal those of the Python reference encoder in `tests/reference`.
 
-`mf_weights_decode` is exact up to one rounding to float: a weight is an
-integer product times `t / 256`, and the product rounds once.
+`mf_weights_decode` computes `K * T` as an integer and
+`scale = double(Q) * double(t) / 256`, then `double(K * T) * scale` in double,
+and converts to float32, ties to even. The scale is exact in double; the final
+multiplication can round there before the float32 cast. See
+[Conversion to float](formats.md#conversion-to-float) for the same arithmetic
+on the CPU and on CUDA.
+
+This is decoding BSMF weights into ordinary floating-point values, not the
+product path. The double intermediates avoid premature float32 roundings.
+`mf_gemm` and `mf_linear` read packed MF weights and compute their products
+with integer arithmetic; they do not use this decoder or its double arithmetic.
 
 The bytes are the serialisation of the weights: save them and load them later
 with `mf_weights_load`. An object created by `mf_weights_load` and one created by
@@ -139,6 +176,22 @@ with `mf_weights_load`. An object created by `mf_weights_load` and one created b
 
 `mf_acts` is an opaque object that owns the bytes of an MF8-A or MF16-A tensor
 with a 16-byte header (rows, columns, exponent `kx`, width).
+
+```c
+mf_status mf_acts_encode_f32(const float* x, size_t rows, size_t cols,
+                             mf_acts_format format, mf_acts** out);
+mf_status mf_acts_encode_f64(const double* x, size_t rows, size_t cols,
+                             mf_acts_format format, mf_acts** out);
+mf_status mf_acts_encode_mf8a_f32(const float* x, size_t rows,
+                                  size_t cols, int kx, mf_acts** out);
+mf_status mf_acts_encode_mf16a_f32(const float* x, size_t rows,
+                                   size_t cols, int kx, mf_acts** out);
+mf_status mf_acts_load(const void* bytes, size_t size, mf_acts** out);
+const void* mf_acts_bytes(const mf_acts* x, size_t* size);
+mf_status mf_acts_get_info(const mf_acts* x, mf_acts_info* info);
+mf_status mf_acts_decode(const mf_acts* x, float* out);
+void mf_acts_free(mf_acts* x);
+```
 
 | Function | Meaning |
 |---|---|
@@ -161,7 +214,7 @@ so the output of a layer, read as activations, is its own encoding.
 ```c
 mf_status mf_gemm(const mf_weights* w, const mf_acts* x, const mf_output* y,
                   const mf_options* options);
-int mf_suggest_ko(const mf_weights* w, const mf_acts* x, mf_output_format f);
+int mf_suggest_ko(const mf_weights* w, const mf_acts* x, mf_output_format format);
 ```
 
 `mf_gemm` computes all dot products of the `M` rows of `w` with the `N` rows of
@@ -173,8 +226,8 @@ the same `cols`.
 | Field | Meaning |
 |---|---|
 | `format` | `MF_OUT_MF16` or `MF_OUT_MF16A` |
-| `ko` | the output exponent: the scale is 2^ko |
-| `codes` | MF16: `M x N` codes, index `m * N + n`. MF16-A: `N` rows of `mf_mf16a_ystride(M)` codes; the padding of a row is written as zero |
+| `ko` | the fixed output exponent, −32768 through 32767. The scale is 2^ko |
+| `codes` | MF16: `M x N` codes, index `m * N + n`. MF16-A: `N` rows of `mf_mf16a_ystride(M)` codes, index `n * mf_mf16a_ystride(M) + m`; each row's padding is zero |
 | `scales` | MF16-A only: `N` rows of `mf_mf16a_sstride(M)` scale bytes, one per block of 32 outputs; the padding is written as zero |
 | `values` | the outputs as floats, `N x M`, token-major (`values[n * M + m]`); exact, because every MF16 and MF16-A value is a float |
 | `exact_hi`, `exact_lo` | the exact results `acc * Q` (`M x N`, index `m * N + n`) as the high (signed) and low (unsigned) 64 bits of a two's complement 128-bit integer; either may be NULL |
@@ -185,8 +238,13 @@ largest node of the format. `mf_suggest_ko` returns an exponent under which no
 output can saturate, from the bound `|y| <= max|w| * max_n sum_k |x_nk|`. The
 bound is safe, so real outputs usually lie well below it. It returns 0 for a
 NULL argument, for an error, and for a product whose bound is zero. The
-exponent is for the format passed as `f`; the MF16 and MF16-A outputs differ in
+exponent is for the `format` argument; the MF16 and MF16-A outputs differ in
 their largest value.
+
+One output for feature `m` and token `n` therefore has different offsets
+depending on the destination. MF16 codes and both exact halves are
+feature-major. MF16-A codes and decoded floats are token-major. Only the
+MF16-A code rows use the padded stride.
 
 ### `mf_options`
 
@@ -233,12 +291,38 @@ typedef struct mf_acts_ref {
 } mf_acts_ref;
 ```
 
+```c
+size_t mf_acts_code_stride(size_t cols, int width);
+size_t mf_acts_scale_stride(size_t cols);
+mf_status mf_acts_find_exponent(const void* x, mf_dtype type,
+                                size_t rows, size_t cols, int width,
+                                const mf_options* options, int* kx);
+mf_status mf_acts_from_values(const void* x, mf_dtype type,
+                              mf_acts_ref* y, const mf_options* options);
+mf_status mf_acts_to_values(const mf_acts_ref* x, mf_dtype type,
+                            void* out, const mf_options* options);
+mf_status mf_weights_to_values(const mf_weights* w, mf_dtype type,
+                               void* out, const mf_options* options);
+mf_status mf_linear(const mf_weights* w, const mf_acts_ref* x,
+                    mf_acts_ref* y, int ko, const mf_options* options);
+mf_status mf_add(const mf_acts_ref* a, const mf_acts_ref* b,
+                 mf_acts_ref* y, int ko, const mf_options* options);
+mf_status mf_mul(const mf_acts_ref* a, const mf_acts_ref* b,
+                 mf_acts_ref* y, int ko, const mf_options* options);
+```
+
 | Field | Meaning |
 |---|---|
 | `codes` | `rows` rows of `mf_acts_code_stride(cols, width)` bytes |
 | `scales` | `rows` rows of `mf_acts_scale_stride(cols)` bytes, one per block of 32 values |
 | `width` | 8 (MF8-A) or 16 (MF16-A) |
 | `kx` | the exponent of the tensor |
+
+An input `kx` in `mf_acts_ref`, and an explicit `ko` in `mf_linear`,
+`mf_add`, `mf_mul` and the layer functions, must be in −32768 through 32767.
+These operations also accept `MF_AUTO` for `ko`. The product entry points
+`mf_tensor_gemm_acts` and `mf_tensor_linear` have a separate explicit `ko`
+range of −4096 through 4096.
 
 The rows are 16-byte aligned in size: the row strides are the sizes rounded up to
 a multiple of 16. The operands of a product, and the tensors to encode, have
@@ -254,6 +338,7 @@ number of columns; the last block is partial, as in the output of a product.
 | `mf_weights_to_values` | the same for weights, on the device of the options |
 | `mf_linear` | `Y = X W^T`, exact, rounded once to MF16-A into `y` |
 | `mf_add`, `mf_mul` | `y = a + b`, `y = a * b`, elementwise, exact, rounded once to MF16-A |
+| `mf_sigmoid`, `mf_silu`, `mf_swiglu`, `mf_tanh`, `mf_gelu`, `mf_exp2`, `mf_exp`, `mf_log2`, `mf_sqrt`, `mf_rsqrt`, `mf_pow`, `mf_div`, `mf_softmax`, `mf_rmsnorm` | [the functions of a layer](#the-functions-of-a-layer) |
 
 Casts to `MF_F32` are exact. Casts to `MF_F16` and `MF_BF16` round to nearest,
 ties to even; a value outside the range of `MF_F16` becomes an infinity.
@@ -281,9 +366,73 @@ is an integer times a power of two with the exponent `kx - h` of its block, wher
 `h` is 5 for MF8-A and 16 for MF16-A. For `mf_add` the exponents `kx - h` of the
 two operands must differ by at most 64. `mf_mul` has no such limit. With
 `ko == MF_AUTO` the output exponent is derived from the order of magnitude of the
-largest element of each operand (clamped to the 16-bit range), so that no result
-saturates; the call reads the operands back and waits. A given `ko` keeps the
-call asynchronous. `y->kx` is set to the exponent used.
+largest element of each operand and clamped to the 16-bit range. CUDA waits
+for the peak readback. A given `ko` skips this readback. `y->kx` is set to
+the exponent used.
+
+### The functions of a layer
+
+```c
+mf_status mf_sigmoid(const mf_acts_ref* x, mf_acts_ref* y, int ko,
+                     unsigned* flags, const mf_options* options);
+mf_status mf_tanh(const mf_acts_ref* x, mf_acts_ref* y, int ko,
+                  unsigned* flags, const mf_options* options);
+mf_status mf_gelu(const mf_acts_ref* x, mf_acts_ref* y, int ko,
+                  unsigned* flags, const mf_options* options);
+mf_status mf_exp2(const mf_acts_ref* x, mf_acts_ref* y, int ko,
+                  unsigned* flags, const mf_options* options);
+mf_status mf_exp(const mf_acts_ref* x, mf_acts_ref* y, int ko,
+                 unsigned* flags, const mf_options* options);
+mf_status mf_log2(const mf_acts_ref* x, mf_acts_ref* y, int ko,
+                  unsigned* flags, const mf_options* options);
+mf_status mf_sqrt(const mf_acts_ref* x, mf_acts_ref* y, int ko,
+                  unsigned* flags, const mf_options* options);
+mf_status mf_rsqrt(const mf_acts_ref* x, mf_acts_ref* y, int ko,
+                   unsigned* flags, const mf_options* options);
+mf_status mf_silu(const mf_acts_ref* x, mf_acts_ref* y, int ko,
+                  unsigned* flags, const mf_options* options);
+mf_status mf_pow(const mf_acts_ref* x, const mf_acts_ref* y_exp,
+                 mf_acts_ref* y, int ko, unsigned* flags,
+                 const mf_options* options);
+mf_status mf_div(const mf_acts_ref* x, const mf_acts_ref* d,
+                 mf_acts_ref* y, int ko, unsigned* flags,
+                 const mf_options* options);
+mf_status mf_swiglu(const mf_acts_ref* gate, const mf_acts_ref* up,
+                    mf_acts_ref* y, int ko, unsigned* flags,
+                    const mf_options* options);
+mf_status mf_softmax(const mf_acts_ref* x, mf_acts_ref* y, int ko,
+                     unsigned* flags, const mf_options* options);
+mf_status mf_rmsnorm(const mf_acts_ref* x, const mf_acts_ref* gain,
+                     uint32_t eps_mantissa, int eps_exponent,
+                     mf_acts_ref* y, int ko, unsigned* flags,
+                     const mf_options* options);
+```
+
+| call | result |
+|---|---|
+| `mf_sigmoid`, `mf_tanh` | sigmoid(x), tanh(x) |
+| `mf_silu` | x sigmoid(x) |
+| `mf_swiglu` | silu(gate) up, one rounding |
+| `mf_gelu` | GELU in the tanh form, x sigmoid(2 sqrt(2/pi) (x + 0.044715 x^3)) |
+| `mf_exp2`, `mf_exp`, `mf_log2` | 2^x, e^x, log2(x) |
+| `mf_sqrt`, `mf_rsqrt` | sqrt(x), 1 / sqrt(x) |
+| `mf_pow`, `mf_div` | x^x2, x / x2 (the signature of `mf_swiglu`) |
+| `mf_softmax` | the softmax of every row |
+| `mf_rmsnorm` | x gain / sqrt(mean of x^2 along the row + eps); `gain` is one row, eps = `eps_mantissa` 2^`eps_exponent` > 0 |
+
+The operands are MF8-A or MF16-A in any pair, with the same `rows x cols`
+(`cols % 32 == 0`); `y` is MF16-A of that shape. The result is the same bits on
+the CPU and on CUDA. With `ko == MF_AUTO` the output exponent is the one under
+which no result saturates; the function then runs twice and waits for the
+stream on CUDA. `flags` may be NULL; otherwise it receives `MF_FLAG_INVALID` (an element
+outside the domain, its result is 0) and `MF_FLAG_OVERFLOW` (a result set to the
+largest value), and CUDA waits to copy the flags to the host. `mf_rmsnorm`
+writes zero to `flags` on the host without a device readback.
+
+```c
+mf_options cuda = {MF_DEVICE_CUDA, MF_KERNEL_AUTO, 0, stream};
+mf_swiglu(&gate, &up, &y, ko, NULL, &cuda); /* device buffers, asynchronous */
+```
 
 ## MF tensors
 
@@ -297,14 +446,43 @@ quantizers and the conversions (`mf_tensor_from_values`, `mf_tensor_to_values`,
 `mf_options` and run on the CPU or on a CUDA device (see below).
 MF8-A and MF16-A are a different tensor type (`mf_acts` and `mf_acts_ref`,
 above): their scale is a byte per block of 32. Their product with BSMF weights
-is `mf_linear`, and their product with an `mf_tensor` (the weights in any of the
-eight formats) is `mf_tensor_linear`. On x86-64 these calls need AVX2 and FMA
-and return `MF_ERROR_NOT_BUILT` on a CPU without them.
+is `mf_linear`, and their product with an `mf_tensor` is `mf_tensor_linear`.
+
+In a build with AVX2/FMA MF tensor support, the runtime CPU check applies to
+`mf_tensor_from_values`, `mf_tensor_to_values`, `mf_tensor_requantize` and all
+three MF tensor products, for either block mode. CUDA products also use host
+preparation in this build. These calls return `MF_ERROR_NOT_BUILT` if the
+required instructions are missing. `mf_tensor_get_info` and `mf_tensor_free`
+have no such check. The BSMF entries `mf_gemm` and `mf_linear` can dispatch to
+the scalar CPU kernel.
 
 `mf_format` names the eight formats `MF_FORMAT_MF4Q`, `MF_FORMAT_MF4U`,
 `MF_FORMAT_MF6Q`, `MF_FORMAT_MF6U`, `MF_FORMAT_MF8Q`, `MF_FORMAT_MF8U`,
 `MF_FORMAT_MF16Q` and `MF_FORMAT_MF16U`; `MF_FORMAT_SAME` is accepted only as
 the output format of a product and means the format of the first operand.
+
+```c
+mf_status mf_tensor_from_values(const void* values, mf_dtype type,
+                                size_t rows, size_t cols,
+                                mf_format format, int scale, int block,
+                                mf_tensor** out);
+mf_status mf_tensor_get_info(const mf_tensor* t, mf_tensor_info* info);
+mf_status mf_tensor_to_values(const mf_tensor* t, mf_dtype type,
+                              void* out);
+mf_status mf_tensor_requantize(const mf_tensor* t, mf_format format,
+                               int scale, mf_tensor** out);
+mf_status mf_tensor_gemm(const mf_tensor* a, const mf_tensor* b,
+                         const mf_tensor* c,
+                         const mf_tensor_gemm_options* gemm_options,
+                         const mf_options* options, mf_tensor** out);
+mf_status mf_tensor_gemm_acts(const mf_tensor* a, const mf_tensor* b,
+                              mf_acts_ref* y, int ko,
+                              const mf_options* options);
+mf_status mf_tensor_linear(const mf_tensor* w, const mf_acts_ref* x,
+                           mf_acts_ref* y, int ko,
+                           const mf_options* options);
+void mf_tensor_free(mf_tensor* t);
+```
 
 | Call | What it does |
 |---|---|
@@ -321,11 +499,13 @@ the output format of a product and means the format of the first operand.
   `MF_TENSOR_AUTO_SCALE`: the smallest exponent at which the largest value does
   not saturate (with blocks, the one of the largest block). `block` is 0 for one
   exponent per tensor, or a multiple of 8: every block of that many values in a
-  row then has an MF16-U multiplier. `rows` and `cols` are positive. An infinity
+  row then has an MF16-U multiplier. Elements round to the nearest node, ties
+  toward the smaller magnitude, saturating. `rows` and `cols` are positive.
+  An infinity
   saturates to the largest code and a NaN becomes the code 0; the flags of the
-  tensor say so (`MF_FLAG_OVERFLOW`, `MF_FLAG_INVALID`), as do the flags
-  `MF_FLAG_INEXACT` for a rounded element and `MF_FLAG_UNDERFLOW` for a nonzero
-  value that became zero.
+  tensor say so (`MF_FLAG_OVERFLOW`, `MF_FLAG_INVALID`). Unblocked quantizing
+  also reports `MF_FLAG_INEXACT` for an inexact rounding and
+  `MF_FLAG_UNDERFLOW` for a nonzero value that became zero, retaining its sign.
 - **Values.** The value of an element is the code, the multiplier of its block
   and the exponent, computed exactly and rounded to nearest even into float32,
   and from there into `MF_F16` or `MF_BF16`.
@@ -359,8 +539,8 @@ the output format of a product and means the format of the first operand.
   host memory and waits for the stream. The buffers of `y` of
   `mf_tensor_gemm_acts` are device pointers on a CUDA device (a host pointer is
   not detected and faults there) and the call is asynchronous on the stream;
-  with `MF_AUTO` it reads the largest sum back and waits. The exact sums wait
-  in a buffer of the library for the stream that grows and is not freed. The
+  with `MF_AUTO` it reads the largest sum back and waits. The exact sums use
+  the [stream workspace](#devices-and-streams). The
   result is the same bits as on the CPU. A device does not take `C` or an
   `alpha` other than 1 (`MF_ERROR_ARGUMENT`); the block size of a tensor with
   blocks is a multiple of 32 on a device (8 and 16 run on the CPU only);
@@ -375,8 +555,9 @@ the output format of a product and means the format of the first operand.
   byte of every activation block and the multiplier of every weight block
   included) and rounded once to MF16-A at the output exponent `ko`, which is
   stored in `y->kx`; the bytes equal those of the MF16-A encoding of the exact
-  sums. With `ko == MF_AUTO` it is the smallest exponent at which no output
-  saturates; otherwise `ko` is -4096 .. 4096.
+  sums. With `ko == MF_AUTO`, weights with blocks choose the exponent from
+  the exact sums. Weights without blocks use the operand bound, as `mf_linear`
+  does. An explicit `ko` is -4096 .. 4096.
   - **Weights without blocks** (`block` 0) run on the integer kernels, on the
     CPU (AVX2) and on a CUDA device. The first call makes the bytes the kernels
     read (the layout of the device or of the CPU) and keeps them with the
@@ -384,9 +565,9 @@ the output format of a product and means the format of the first operand.
     `mf_tensor_free`; later calls reuse them. Both profiles of all four widths
     are kernels. The result is the same bits on the CPU, on every device and at
     any thread count.
-  - **Weights with blocks** run on the CPU in a portable integer loop over the
-    decoded lattice integers, which is not tuned. On a CUDA device they return
-    `MF_ERROR_NOT_BUILT`.
+  - **Weights with blocks** run on the CPU in an integer loop over the
+    decoded lattice integers. The entry still checks the CPU features of the
+    library build. On a CUDA device it returns `MF_ERROR_NOT_BUILT`.
   - **A CUDA device.** `options->device = MF_DEVICE_CUDA` selects
     `options->cuda_device` and `options->stream`. The buffers of `x` and `y`
     are then device pointers and the call is asynchronous on the stream; with
@@ -460,6 +641,23 @@ int main(void) {
 ## Output formats and the rounding rules
 
 Helpers that work on host memory and do not depend on a device.
+
+```c
+size_t mf_mf16a_ystride(size_t M);
+size_t mf_mf16a_sstride(size_t M);
+mf_status mf_decode_mf16(const uint16_t* codes, size_t M, size_t N,
+                         int ko, float* out);
+mf_status mf_decode_mf16a(const uint16_t* codes, const uint8_t* scales,
+                          size_t M, size_t N, int ko, float* out);
+uint16_t mf_round_mf16(int64_t hi, uint64_t lo, int E);
+uint16_t mf_round_mf16_div(int64_t hi, uint64_t lo, int E, uint32_t mu);
+uint32_t mf_mf16a_scale_byte(uint64_t hi, uint64_t lo, int e3);
+mf_status mf_mf16a_encode(const int64_t* hi, const uint64_t* lo,
+                          size_t M, size_t N, int E, uint16_t* codes,
+                          uint8_t* scales);
+void mf_output_scaling(float t, int kx, int ko, int64_t* mt, int* E);
+mf_status mf_rel_table(int q, int32_t* table);
+```
 
 | Function | Meaning |
 |---|---|
@@ -605,8 +803,35 @@ check(mf_acts_to_values(&y, MF_F32, d_y, &opt));
 ```
 
 The device copy of the weights is made on the first call that needs it and is
-kept in the object, one per device. Weights can run on several devices; each
-copy uses the memory of its device.
+kept in the object, one per device for each kernel representation it uses.
+Wait for every stream using an `mf_weights` or `mf_tensor` object before
+calling `mf_weights_free` or `mf_tensor_free`. Keeping the object and any
+caller-owned buffers alive until stream completion is required even after an
+asynchronous API call has returned. First-use uploads and workspace growth
+can also synchronize.
+
+### Releasing CUDA workspaces
+
+```c
+mf_status mf_cuda_trim_cache(int cuda_device);
+```
+
+The library caches scratch storage by device and CUDA stream ID. This includes
+activation planes for `mf_linear` and `mf_tensor_linear`, reduction scratch
+for the layer functions, and exact sums for `mf_tensor_gemm_acts`. A stream
+can retain its peak allocation after all tensors are released or after the
+stream itself is destroyed. Call `mf_cuda_trim_cache` after retiring a group
+of streams or after a large batch when the scratch memory is no longer useful.
+If the device has cached scratch, the call waits for outstanding work there
+before releasing it. It restores the caller's device and keeps device copies
+owned by live weights and tensors. It also releases core GEMM scratch for
+that device on the calling host thread. Other host threads release their core
+scratch at thread exit or when they call the trim themselves. Subsequent
+calls create scratch on demand.
+Use it outside CUDA graph capture and before resetting the device. Calls
+that use a stream workspace reject graph capture with `MF_ERROR_CUDA`, so
+a graph cannot retain a pointer that a later trim would free. The trim entry
+returns `MF_ERROR_NOT_BUILT` in a CPU-only build.
 
 ## Threads
 
@@ -614,12 +839,17 @@ copy uses the memory of its device.
 - Calls that take `const mf_weights*`, `const mf_acts*` or `const mf_tensor*`
   may run concurrently from several threads on the same objects. The device
   copies are created under a lock and the bound used by `MF_AUTO` is computed
-  once. Do not free an object while a call uses it.
+  once. See [Devices and streams](#devices-and-streams) for object lifetime
+  after an asynchronous call returns.
 - Output buffers belong to one call at a time; the library does not protect two
   calls that write the same buffer.
 - The device calls on one `(device, stream)` pair share a workspace of the
   library that is locked while a call enqueues its kernels, so concurrent
   callers on the same stream are serialised in order; callers on different
   streams run concurrently.
+- Core GEMM scratch for `mf_tensor_gemm` and `mf_tensor_gemm_acts` is cached per
+  host thread, device and stream ID. One host thread may alternate
+  `options.cuda_device` between GPUs; each call restores the previous device.
+  Caller-owned output buffers and streams must belong to the selected device.
 - The CPU kernels use OpenMP; a call from several threads follows the nesting
   rules of the OpenMP runtime.

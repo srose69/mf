@@ -6,6 +6,9 @@
 #define MF_BASE_HPP_
 #include <cstddef>
 #include <cstdint>
+
+#include "mf/version.h"
+
 #if !defined(__SIZEOF_INT128__)
 #error "MF requires a compiler with 128-bit integer support"
 #endif
@@ -14,11 +17,6 @@
 #else
 #define MF_HDI inline
 #endif
-#define MF_VERSION_MAJOR 3
-#define MF_VERSION_MINOR 0
-#define MF_VERSION_PATCH 1
-#define MF_VERSION_STRING "3.0.1"
-
 namespace mf {
 __extension__ using i128 = __int128;  // a GNU extension (GCC, Clang, nvcc): the
                                       // exact sums need 128 bits

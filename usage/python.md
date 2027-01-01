@@ -11,7 +11,7 @@ pip install multifloat             # the package mf with libmf inside
 pip install "multifloat[torch]"    # with the PyTorch integration (torch >= 2.4)
 ```
 
-The distribution is called `multifloat`; the module is `mf` (`import mf`). The package needs Python 3.9 or newer and NumPy 1.22 or newer. The wheel for Linux x86-64 (`manylinux`) contains the CPU kernels (AVX2, selected at run time) and the CUDA kernels for compute capability 6.1 and newer (the NVIDIA driver is needed, not the toolkit). On other platforms pip builds the package from the source, with the CUDA kernels when `nvcc` is found; `pip install .` in a checkout does the same. See [build.md](build.md) for the build options.
+The distribution is called `multifloat`; the module is `mf` (`import mf`). The package needs Python 3.9 or newer and NumPy 1.22 or newer. The published 3.0.1 wheel for Linux x86-64 (`manylinux_2_26` / `manylinux_2_28`, glibc 2.26 or newer) contains the CPU kernels (AVX2 and FMA, selected at run time) and the CUDA kernels for compute capability 6.1 and newer (the NVIDIA driver is needed, not the toolkit). No prebuilt wheels are provided for macOS or Windows. On other platforms pip needs a source build with a suitable C++23 compiler with 128-bit integers; Python alone is not enough. Source builds include the CUDA kernels when `nvcc` is found; `pip install .` in a checkout does the same. See [build.md](build.md) for the toolchain requirements and build options.
 
 `libmf` is looked up in this order:
 
@@ -33,7 +33,8 @@ If none is found, `import mf` raises `OSError`. A path in `MF_LIBRARY` that cann
 | `mf.has_cuda` | whether the library can use a CUDA device |
 | `mf.MFError` | the exception of a failed call of the library |
 | `mf.__version__` | the version string of the library, for example `3.0.1` |
-| `mf.torch`, `mf.ops` | the PyTorch integration ([torch.md](torch.md)); they are imported on request and need PyTorch |
+| `mf.ops` | native arithmetic, activations and normalization on MF-A tensors |
+| `mf.torch` | the optional PyTorch integration ([torch.md](torch.md)) |
 
 ## Quick start
 
@@ -237,7 +238,27 @@ if mf.has_cuda():
 
 ## mf.ops
 
-`mf.ops.add` and `mf.ops.mul` (also `x + y` and `x * y`) operate on the PyTorch tensors of `mf.torch`, not on `mf.Acts`; importing `mf.ops` imports PyTorch. They are described in [torch.md](torch.md#operations-on-activations).
+`mf.ops` takes `mf.Acts` on the CPU or `mf.torch.Acts` on the tensor's device.
+Each operation returns MF16-A as the same kind of tensor. `mf.Acts` works
+without PyTorch. Operands of a call must use the same kind of tensor.
+
+```python
+import mf
+import mf.ops
+
+gate = mf.Acts.encode([[0.5] * 32], width=8)
+up = mf.Acts.encode([[2.0] * 32], width=16)
+y = mf.ops.swiglu(gate, up)
+probabilities = mf.ops.softmax(y).decode()
+```
+
+The binary operations `add`, `mul`, `div`, `pow` and `swiglu` take two
+tensors of the same shape. `rms_norm(x, gain, eps=1e-6)` takes one row of
+gains for the columns of `x`. The unary operations are `sigmoid`, `tanh`,
+`gelu`, `silu`, `exp`, `exp2`, `log2`, `sqrt`, `rsqrt` and row-wise `softmax`.
+All take `ko=None` to choose the output exponent or an explicit `ko` to fix
+it. See [the PyTorch integration](torch.md#operations-on-activations) for
+the corresponding torch operations.
 
 ## Errors
 

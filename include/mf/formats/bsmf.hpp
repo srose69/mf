@@ -130,7 +130,7 @@ struct BsmfGeometry {
   void WriteRel(uint8_t* rel, size_t row, size_t block, uint8_t kappa) const {
     size_t shift = 0;
     uint8_t* p = RelByte(rel, row, block, &shift);
-    *p = uint8_t((*p & ~(15u << shift)) | (uint32_t(kappa & 15u) << shift));
+    *p = uint8_t((*p & ~(15u << shift)) | ((kappa & 15u) << shift));
   }
 
  private:
@@ -186,10 +186,9 @@ struct BsmfView {
 // are the steps D of profile Q (H bytes), ignored for profile U.
 inline void WriteHeader(uint8_t* d, const BsmfGeometry& g, int q, float t,
                         const uint8_t* steps) {
-  std::memcpy(d, "BSMF", 4);
-  d[4] = uint8_t(g.w);
-  d[5] = uint8_t(g.b);
-  d[6] = uint8_t(q);
+  const uint8_t head[] = {'B',          'S',          'M',        'F',
+                          uint8_t(g.w), uint8_t(g.b), uint8_t(q), 0};
+  std::memcpy(d, head, sizeof(head));
   const uint32_t rows = uint32_t(g.rows), cols = uint32_t(g.cols);
   std::memcpy(d + 8, &rows, 4);
   std::memcpy(d + 12, &cols, 4);
@@ -201,9 +200,13 @@ inline void WriteHeader(uint8_t* d, const BsmfGeometry& g, int q, float t,
   }
 }
 
-// Returns a tensor of zero codes with the header of `g`.
+// Returns a tensor of zero codes with the header of `g`. Throws if the
+// geometry has not reserved room for the header.
 inline std::vector<uint8_t> BlankBsmf(const BsmfGeometry& g, int q, float t,
                                       const uint8_t* steps) {
+  const size_t header =
+      kHeaderFixed + (g.profile == Profile::kQ ? size_t(kH(g.w)) : 0);
+  if (g.size < header) throw std::invalid_argument("bad BSMF geometry");
   std::vector<uint8_t> d(g.size, 0);
   WriteHeader(d.data(), g, q, t, steps);
   return d;
@@ -286,8 +289,8 @@ inline void RelcodesRow(const BsmfView& v, size_t r, uint8_t* out) {
   for (size_t j = 0; j < v.Nblk(); ++j) out[j] = v.Rel(r, j);
 }
 
-// Writes the tensor as values: rows x cols floats (exact: K T Q < 2^36, the
-// product with t / 256 rounds once to float).
+// Writes rows x cols floats: K T is an integer, Q t / 256 is exact in double;
+// their product is computed in double, then converted to float.
 inline void DecodeBsmf(const BsmfView& v, float* out) {
   const size_t b = size_t(v.b);
 #ifdef _OPENMP

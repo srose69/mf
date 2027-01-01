@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <numeric>
 #include <random>
 #include <vector>
 
@@ -23,6 +24,8 @@ using namespace mf::reference;
 
 namespace {
 
+// The counters of the test.
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
 size_t fails = 0, cases = 0;
 
 void Check(bool ok, const char* what, double a = 0, double b = 0) {
@@ -54,7 +57,7 @@ struct PairBuffer {
     l.sstride = h.sstride;
     return {h, l};
   }
-  PairView View(int kx_hi) const {
+  [[nodiscard]] PairView View(int kx_hi) const {
     ActView h, l;
     for (ActView* v : {&h, &l}) {
       v->w = 16;
@@ -85,8 +88,9 @@ Exact ExactOfDouble(double v) {
 // The smallest output scale 2^ko under which no value saturates (the largest
 // value of MF16-A is 360945 2^ko).
 int FittingScale(const std::vector<long double>& values) {
-  long double peak = 0;
-  for (const long double v : values) peak = std::max(peak, std::fabs(v));
+  const long double peak = std::accumulate(
+      values.begin(), values.end(), 0.0L,
+      [](long double p, long double v) { return std::max(p, std::fabs(v)); });
   return peak == 0 ? 0 : int(std::ceil(std::log2(peak / 360945.0L)));
 }
 
@@ -154,7 +158,6 @@ PairBuffer EncodePair(const std::vector<double>& x, size_t rows, size_t cols,
 int main() {
   std::mt19937_64 g(2026);
   const size_t rows = 16, cols = 256;
-  double sum_pair[3] = {0, 0, 0}, sum_f32[3] = {0, 0, 0};
   for (int kind = 0; kind < 3; ++kind) {
     const std::vector<double> a = MakeData(g, rows, cols, kind),
                               b = MakeData(g, rows, cols, kind);
@@ -206,12 +209,6 @@ int main() {
         "%6.1f %6.1f\n",
         kind, enc_pair, enc_f32, enc_mf, enc_bf, add_pair, add_f32, add_mf,
         add_bf, mul_pair, mul_f32, mul_mf, mul_bf);
-    sum_pair[0] += enc_pair;
-    sum_pair[1] += add_pair;
-    sum_pair[2] += mul_pair;
-    sum_f32[0] += enc_f32;
-    sum_f32[1] += add_f32;
-    sum_f32[2] += mul_f32;
     Check(enc_pair > enc_f32 + 20, "the pair encodes better than float32",
           enc_pair, enc_f32);
     Check(add_pair > add_f32 + 20, "the pair adds better than float32",

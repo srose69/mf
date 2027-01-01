@@ -34,9 +34,9 @@
 // use for each layout of the elements (an unblocked tensor only).
 struct mf_tensor {
   mf::core::Tensor tensor;
-  std::once_flag kernel_once[2];
-  std::vector<uint8_t> kernel_bytes[2];
-  mf::MfwView kernel_view[2];
+  mutable std::once_flag kernel_once[2];
+  mutable std::vector<uint8_t> kernel_bytes[2];
+  mutable mf::MfwView kernel_view[2];
 #if MF_BUILT_CUDA
   std::mutex device_mutex;
   std::map<int, std::unique_ptr<mf::cuda::DeviceMfw>>
@@ -248,6 +248,7 @@ void StoreMf16a(const std::vector<i128>& num, size_t features, size_t tokens,
   if (ko == MF_AUTO) {
     u128 peak = 0;
     for (const i128 v : num)
+      // cppcheck-suppress useStlAlgorithm
       peak = std::max(peak, v < 0 ? u128(0) - u128(v) : u128(v));
     ko = KoOfBound(std::ldexp(double(peak), q) * (1 + 0x1p-20), Output::kMf16a);
   }
@@ -383,14 +384,13 @@ const MfwView* TensorMfw(const mf_tensor* t, Layout layout) {
   Need(t, "t");
   if (t->tensor.Block() != 0) return nullptr;
   RequireCpu();
-  mf_tensor* tensor = const_cast<mf_tensor*>(t);
   const size_t index = static_cast<size_t>(layout);
-  std::call_once(tensor->kernel_once[index], [&] {
-    tensor->kernel_bytes[index] = KernelBytes(tensor->tensor, layout);
-    tensor->kernel_view[index] = ParseMfw(tensor->kernel_bytes[index].data(),
-                                          tensor->kernel_bytes[index].size());
+  std::call_once(t->kernel_once[index], [&] {
+    t->kernel_bytes[index] = KernelBytes(t->tensor, layout);
+    t->kernel_view[index] =
+        ParseMfw(t->kernel_bytes[index].data(), t->kernel_bytes[index].size());
   });
-  return &tensor->kernel_view[index];
+  return &t->kernel_view[index];
 }
 
 #if MF_BUILT_CUDA
@@ -462,6 +462,8 @@ void TensorGemmActsCuda(const mf_tensor* a, const mf_tensor* b, mf_acts_ref* y,
 }
 #endif
 
+// The C interface owns its tensors by pointer.
+// NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
 void TensorFree(mf_tensor* t) { delete t; }
 
 }  // namespace mf::detail

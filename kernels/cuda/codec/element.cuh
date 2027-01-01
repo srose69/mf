@@ -18,7 +18,7 @@
 
 namespace mf::cuda::kernels {
 
-enum class Element : int { kF32 = 0, kF16 = 1, kBf16 = 2 };
+enum class Element : uint8_t { kF32 = 0, kF16 = 1, kBf16 = 2 };
 
 // A finite value as (-1)^negative mantissa 2^exponent, read from the bits of
 // the element: exact, no conversion between floating-point types.

@@ -27,6 +27,8 @@ NVDISASM = str(CUDA / "bin" / "nvdisasm")
 # Threads of a CTA by kernel family (the launch configuration of the kernels).
 TILE_THREADS = 256
 WARPS_THREADS = 128
+GEMM_THREADS = 128
+SWIGLU_THREADS = 256
 
 
 def run(cmd, cwd=None, check=True):
@@ -68,7 +70,7 @@ class Kernel:
     """A kernel instance: its template arguments, resources and object."""
 
     symbol: str
-    function: str  # The C++ function: GemmTile64x64, GemvWarps, ...
+    function: str  # The C++ function: GemmTile, GemvWarps, ...
     args: list  # The template arguments, as ints and bools.
     obj: pathlib.Path
     regs: int = 0
@@ -77,15 +79,39 @@ class Kernel:
     local: int = 0
 
     # The template arguments of the kernels:
-    #   GemmTile64x64*     <width, block, mf16a output, activation bits,
-    #                       profile Q>
+    #   GemmTile           <width, block, activation bits, profile Q, three-word
+    #                       accumulators, mf16a output> (the BSMF GEMM)
     #   GemmMfwTile64x64*  <width, mf16a output, activation bits, profile Q>
     #                       (MF weights without blocks, formats/mfw.hpp)
     #   Gemv*              <width, block, tokens, rows per warp, activation
     #                       bits>
 
+    # The elementwise kernel SwiGlu (ops/swiglu.cuh) has the arguments <bits of
+    # the gate, bits of the up projection (0: SiLU), probe, peak pass>.
+
+    @property
+    def elementwise(self) -> bool:
+        return self.function == "SwiGlu"
+
+    @property
+    def tile(self) -> bool:
+        """True for the BSMF GEMM kernel."""
+        return self.function == "GemmTile"
+
+    @property
+    def tile_shape(self) -> tuple:
+        """The (weight rows, tokens) of the CTA of a GemmTile: 16 thread rows of
+        4 rows (2 with two weight planes) and 8 thread columns of 4 tokens (2
+        with three-word accumulators)."""
+        return (
+            16 * (4 if self.weight_planes == 1 else 2),
+            8 * (2 if self.args[4] else 4),
+        )
+
     @property
     def op(self) -> str:
+        if self.elementwise:
+            return "silu" if self.args[1] == 0 else "swiglu"
         return "gemm" if self.function.startswith("Gemm") else "gemv"
 
     @property
@@ -104,16 +130,14 @@ class Kernel:
 
     @property
     def act_bits(self) -> int:
-        if self.mfw:
+        if self.tile or self.mfw:
             return self.args[2]
-        return self.args[3] if self.op == "gemm" else self.args[4]
+        return self.args[4]
 
     @property
     def profile_q(self) -> bool:
         """True for a kernel of the weights of profile Q (tiles only)."""
-        if self.mfw:
-            return bool(self.args[3])
-        return self.op == "gemm" and bool(self.args[4])
+        return (self.tile or self.mfw) and bool(self.args[3])
 
     @property
     def weight_planes(self) -> int:
@@ -127,23 +151,27 @@ class Kernel:
 
     @property
     def mf16a_out(self) -> bool:
+        if self.tile:
+            return bool(self.args[5])
         if self.mfw:
             return bool(self.args[1])
-        if self.function.startswith("GemmTile"):
-            return bool(self.args[2])
         return self.function == "GemvCtaMf16a"
 
     @property
     def tokens(self) -> int:
-        return 0 if self.op == "gemm" else self.args[2]
+        return 0 if self.op == "gemm" or self.elementwise else self.args[2]
 
     @property
     def rows_per_warp(self) -> int:
-        return 0 if self.op == "gemm" else self.args[3]
+        return 0 if self.op == "gemm" or self.elementwise else self.args[3]
 
     @property
     def threads(self) -> int:
-        if self.function.startswith(("GemmTile", "GemmMfw")):
+        if self.elementwise:
+            return SWIGLU_THREADS
+        if self.tile:
+            return GEMM_THREADS
+        if self.mfw:
             return TILE_THREADS
         if self.function == "GemvCtaMf16a":
             return 32 // self.rows_per_warp * 32
@@ -152,7 +180,7 @@ class Kernel:
     @property
     def bounded(self) -> bool:
         return self.function in (
-            "GemmTile64x64Bounded",
+            "GemmTile",
             "GemmMfwTile64x64Bounded",
             "GemvWarps",
         )
@@ -168,8 +196,18 @@ class Kernel:
         else:
             weights = f"bsmf{self.width}b{self.block}"
         weights += "q" if self.profile_q else ""
+        if self.elementwise:
+            probe = {0: "", 1: "_no_memory", 2: "_no_compute"}[self.args[2]]
+            gate = f"mf{self.args[0]}a"
+            if self.args[1] == 0:
+                return f"silu_{gate}_out_mf16a{probe}"
+            return f"swiglu_{gate}_x_mf{self.args[1]}a_out_mf16a{probe}"
         acts = f"mf{self.act_bits}a"
         out = "mf16a" if self.mf16a_out else "mf16"
+        if self.tile:
+            rows, tokens = self.tile_shape
+            acc = "acc96" if self.args[4] else "acc64"
+            return f"gemm_{weights}_x_{acts}_tile{rows}x{tokens}_{acc}_out_{out}"
         if self.op == "gemm":
             return f"gemm_{weights}_x_{acts}_tile64x64_out_{out}"
         if self.function == "GemvCtaMf16a":
@@ -180,6 +218,8 @@ class Kernel:
 
 
 _SYMBOL = re.compile(r"mf::cuda::kernels::(\w+)<([^>]*)>\(")
+# The other kernels of the functions of MF-A tensors (kernels/cuda/ops).
+_UNANALYZED = ("Elementwise", "Pairwise", "FromRows", "ReduceRows")
 
 
 def _parse_args(text: str) -> list:
@@ -227,7 +267,13 @@ def find_kernels(build: pathlib.Path, pattern: str = "") -> list:
     for obj, found in results:
         for symbol, regs, stack, smem, local in found:
             m = _SYMBOL.search(names[symbol])
-            if not m:
+            # Of the functions of MF-A tensors the helpers analyze SwiGlu, not
+            # its peak pass (the last argument).
+            if (
+                not m
+                or m.group(1) in _UNANALYZED
+                or (m.group(1) == "SwiGlu" and m.group(2).endswith("true"))
+            ):
                 continue
             kernel = Kernel(
                 symbol,

@@ -83,7 +83,7 @@ struct Operand {
   int exponent;
 };
 
-enum class Operation : int { kAdd = 0, kMultiply = 1 };
+enum class Operation : uint8_t { kAdd = 0, kMultiply = 1 };
 
 // Returns the exact result of the operation on the elements as a signed
 // integer at the exponent `base`.
@@ -127,7 +127,10 @@ __global__ void BinaryActs(Operand a, Operand b, size_t rows, size_t cols,
   uint16_t* out =
       reinterpret_cast<uint16_t*>(codes + pos.row * strides.code_bytes);
   out[col] = RoundMf16A(value, exponent, byte);
-  if (pos.lane == 0) scales[pos.row * strides.scale_bytes + pos.block] = byte;
+  if (pos.lane == 0) {
+    scales[pos.row * strides.scale_bytes + pos.block] =
+        static_cast<uint8_t>(byte);
+  }
 }
 
 }  // namespace mf::cuda::kernels

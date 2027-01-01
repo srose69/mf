@@ -5,15 +5,10 @@
 // K T[kappa] Q[rho]: the element K (Elem<kWidth>), the relative code T of its
 // block and the row scale Q.
 //
-// WeightFormat<kWidth> (bsmf4.cuh, bsmf6.cuh, bsmf8.cuh) has:
-//   kWideFold   S mu of an activation block can exceed int32 (MF8) and is
-//               formed in 64 bits; otherwise mu is folded into the weight of
-//               the blocks of 32.
-//   kHalfSums   In a GEMV every half chunk of 16 elements is weighted with
-//               T mu and added on its own in 32 bits (MF8).
-//   Weight()    returns acc + ta (d0 + 2 d1), where d0 and d1 are the dot
-//               products of a block with the two planes of an MF8-A
-//               activation and ta the weight T (times mu where folded).
+// WeightFormat<kWidth> (bsmf4.cuh, bsmf6.cuh, bsmf8.cuh) has kKmax, the
+// largest lattice integer of its elements: it bounds the dot product of a plane
+// of the activations with a block, and so how many planes one sum holds and
+// whether the weighting by T is a 16-bit multiply (act.cuh).
 //
 // RelativeCodes<kBlock> reads the relative codes (layout of the tensor in
 // formats/bsmf.hpp). They are 4-bit nibbles, low nibble first, in units of
@@ -35,15 +30,10 @@ namespace mf::cuda::kernels {
 template <int kWidth>
 struct WeightFormat;
 
-// The weighting of profile Q, for every width: the lattice integers go up to
-// 1440, so T mu d does not fit 32 bits and mu is applied apart (a wide fold).
+// The weights of profile Q, for every width: the lattice integers go up to
+// 1440 (T d of one plane is below 2^31: 256 32 127 1440).
 struct WeightFormatQ {
-  static constexpr bool kWideFold = true;
-  static constexpr bool kHalfSums = false;
-
-  MF_DEVICE static int Weight(int acc, int d0, int d1, int ta) {
-    return acc + (d0 + (d1 << 1)) * ta;
-  }
+  static constexpr long long kKmax = 1440;
 };
 
 // Returns the weighting of the width `kWidth` in profile U, or of profile Q.
@@ -67,7 +57,7 @@ struct RelativeCodes<8> {
            chunk * (kGroupRows * kUnitBytes) + (row % kGroupRows) * kUnitBytes;
   }
 
-  MF_DEVICE static uint32_t Word(const uint8_t* unit, unsigned) {
+  MF_DEVICE static uint32_t Word(const uint8_t* unit, unsigned /*unused*/) {
     return LoadHalfWord(unit);
   }
 };
@@ -82,7 +72,7 @@ struct RelativeCodes<16> {
            chunk * (kGroupRows * kUnitBytes) + (row % kGroupRows) * kUnitBytes;
   }
 
-  MF_DEVICE static uint32_t Word(const uint8_t* unit, unsigned) {
+  MF_DEVICE static uint32_t Word(const uint8_t* unit, unsigned /*unused*/) {
     return LoadByte(unit);
   }
 };

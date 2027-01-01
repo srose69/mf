@@ -51,9 +51,11 @@ ADVICE = {
     "16 sums and the accumulators are live together in the fold; "
     "for MF8 the product S mu is formed in two words, so fold per "
     "part (sums stay below 2^31) instead of per block",
-    "AddProductShifted": "this is the fold of MF8 (S mu in two words): see "
-    "Fold; the operands of the next part are loaded "
-    "while it runs, so fewer parts in flight helps",
+    "AddProduct": "this is the fold of the GEMM tile (V S in two words): the "
+    "sums of the next unit are loaded while it runs, so fewer "
+    "units in flight (a smaller group of units) helps",
+    "StageTile": "stage the weights after the activations are stored (ptxas "
+    "hoists the loads over the decode), or fewer tasks per thread",
     "DotWords": "the loads of the next part are hoisted over this chain: "
     "fewer parts in flight (kParts), or one plane per pass",
     "Dp4a": "the operands of the chain are live across the loop: see "

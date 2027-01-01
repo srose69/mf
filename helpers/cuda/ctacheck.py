@@ -63,7 +63,12 @@ def advice(gpu, kernel, limiter: str, min_ctas: int) -> str:
 def grid_of(kernel, shape) -> int:
     """Returns the CTAs the kernel launches for a product M x K, N tokens."""
     m, n, _ = shape
-    if kernel.function.startswith(("GemmTile", "GemmMfw")):
+    if kernel.elementwise:  # n tokens of m values, 8 values per thread.
+        return math.ceil(m * n / 8 / kernel.threads)
+    if kernel.tile:
+        rows, tokens = kernel.tile_shape
+        return math.ceil(m / rows) * math.ceil(n / tokens)
+    if kernel.mfw:
         return math.ceil(m / 64) * math.ceil(n / 64)
     rows = kernel.threads // 32 * kernel.rows_per_warp
     if kernel.function == "GemvCtaMf16a":

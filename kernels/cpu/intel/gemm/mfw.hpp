@@ -84,6 +84,7 @@ class MfwWeights {
   }
 
  private:
+  // NOLINTNEXTLINE(cppcoreguidelines-avoid-const-or-ref-data-members)
   const MfwView& view_;
   LatticeTables tables_;
 };

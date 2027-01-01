@@ -8,12 +8,12 @@
 // of BSMF weights (tile.cuh); this file has what is the MF weights': the
 // chunk of the elements without relative codes, T = 1 and Q = 1.
 //
-// The weights are K 2^e: the dot product of a chunk of 32 with the activations
-// of one scale block is the integer d, weighted by mu 2^x alone. For the
-// widths up to 8 mu is folded into the weights of the chunk (kMuFolded: the
-// weight of the block is mu, a 32-bit product); width 16 forms the product in
-// 64 bits (kWide). The outputs are scaled by Q = 1 (UnitRowScale) and the
-// significand 1; the exponent of the output is Args::tensor_exponent.
+// The weights are K 2^e: the dot product of a chunk of 32 with the planes of
+// the activations of one scale block is the integer d (mu is in the planes),
+// shifted by x alone, and the planes that the 32 bits of a sum hold are added
+// before the shift (kGroup). The outputs are scaled by Q = 1 (UnitRowScale)
+// and the significand 1; the exponent of the output is
+// Args::tensor_exponent.
 //
 // There is no GEMV kernel for these weights: the tile runs at every N. The
 // structure leaves room for one, as the BSMF GEMV kernels (pipeline.cuh): a
@@ -51,18 +51,18 @@ struct MfwTileConfig : TileShape<Elem<kWidthArg, ProfileOf<kQArg>>::kPlanes,
   static constexpr int kActBits = kActBitsArg;
   static constexpr bool kQ = kQArg;
   using Act = ActFormat<kActBits>;
-  using PassPolicy = Pass<kActBits>;
   using Weights = Elem<kWidth, ProfileOf<kQ>>;
-  using Format = MfwFormat<kWidth>;
-  using Accumulator = MfwAccumulator<kWidth, kActBits>;
+  using Accumulator = MfwAccumulator<kWidth, kActBits, kQ>;
   using Table = MfwTable<kWidth, kQ>;
 
   static constexpr int kWeightPlanes = Weights::kPlanes;
   static constexpr int kPlaneShift = Weights::kPlaneShift;
   static constexpr bool kUnrollParts =
       MfwTuning<kWidth>::template UnrollParts<kActBits, kQ>();
-  static constexpr bool kWide = Format::kWideFold;
-  static constexpr bool kMuFolded = !kWide;
+  // The planes of the activations that one sum holds (T is 1, so a dot product
+  // is added as it is: no 16-bit product).
+  static constexpr int kGroup = GroupPlanes(kActBits, MfwKmax<kWidth, kQ>(), 1);
+  static constexpr bool kNarrow = false;
 
   // Returns the table of the lattice in the arguments (profile Q).
   MF_DEVICE static const typename Table::Entry* TableOf(const Args& args) {

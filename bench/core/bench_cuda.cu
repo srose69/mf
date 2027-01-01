@@ -58,6 +58,8 @@ double TimeMs(F f, int iters) {
 // An integer of the environment, `fallback` if it is not set (read before any
 // thread starts).
 size_t EnvSize(const char* name, size_t fallback) {
+  // Read before any thread starts.
+  // NOLINTNEXTLINE(concurrency-mt-unsafe)
   const char* v = std::getenv(
       name);  // NOLINT(concurrency-mt-unsafe): read before any thread starts
   if (v == nullptr || *v == '\0') return fallback;

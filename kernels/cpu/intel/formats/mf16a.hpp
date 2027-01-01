@@ -32,6 +32,8 @@ class Mf16aWords {
   // the words of its pair of elements (2 kPlanes int16), the hi words of the
   // pair first, then the lo words; `odd` is 0 for the first element of the
   // pair and 1 for the second.
+  // A member, as the words of MF8-A: the packing calls it on an object.
+  // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
   void Store(uint32_t code, int16_t* pair_words, size_t odd) const {
     const int32_t magnitude = static_cast<int32_t>(Mf16K(code & 0x7FFFu));
     const int32_t sign = (code & 0x8000u) != 0 ? -1 : 1;

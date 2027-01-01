@@ -24,6 +24,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "mf/version.h"
+
 #if defined(_WIN32)
 #define MF_API __declspec(dllexport)
 #else
@@ -43,20 +45,17 @@ extern "C" {
 // The result of a call.
 // Fixed underlying types let the C++ implementation validate every integer
 // supplied by a C caller, including values outside the named enumerators.
-typedef enum mf_status MF_ENUM_BASE(unsigned int) {
-  MF_OK = 0,
-  // An invalid argument: a null pointer, a shape the call does not take, a
-  // value outside its range.
-  MF_ERROR_ARGUMENT = 1,
-  // Bytes that are not a valid tensor.
-  MF_ERROR_FORMAT = 2,
-  // A format or a device that this build of the library does not contain.
-  MF_ERROR_NOT_BUILT = 3,
-  // An error of the CUDA runtime.
-  MF_ERROR_CUDA = 4,
-  MF_ERROR_MEMORY = 5,
-  MF_ERROR_INTERNAL = 6
-} mf_status;
+typedef enum mf_status MF_ENUM_BASE(unsigned int){
+    MF_OK = 0,
+    // An invalid argument: a null pointer, a shape the call does not take, a
+    // value outside its range.
+    MF_ERROR_ARGUMENT = 1,
+    // Bytes that are not a valid tensor.
+    MF_ERROR_FORMAT = 2,
+    // A format or a device that this build of the library does not contain.
+    MF_ERROR_NOT_BUILT = 3,
+    // An error of the CUDA runtime.
+    MF_ERROR_CUDA = 4, MF_ERROR_MEMORY = 5, MF_ERROR_INTERNAL = 6} mf_status;
 
 // Returns the version of the library, "3.0.1".
 MF_API const char* mf_version(void);
@@ -68,6 +67,13 @@ MF_API const char* mf_last_error(void);
 // capability 6.1 or newer is present.
 MF_API int mf_has_cuda(void);
 
+// If cuda_device has cached stream workspaces, waits for work there and
+// releases the workspaces, including those of destroyed streams. Live tensor
+// and weight copies are retained. Also releases core scratch on this host
+// thread for that device. Call outside CUDA graph capture. Returns
+// MF_ERROR_NOT_BUILT in a CPU-only build.
+MF_API mf_status mf_cuda_trim_cache(int cuda_device);
+
 // ---------------------------------------------------------------------------
 // BSMF weights
 
@@ -77,16 +83,12 @@ typedef struct mf_weights mf_weights;
 // read MF_LAYOUT_DWORD and the CUDA kernels MF_LAYOUT_LANE; a tensor in the
 // other layout is permuted on upload to a device and runs on the scalar CPU
 // kernel.
-typedef enum mf_layout MF_ENUM_BASE(unsigned int) {
-  MF_LAYOUT_LANE = 0,
-  MF_LAYOUT_DWORD = 1
-} mf_layout;
+typedef enum mf_layout MF_ENUM_BASE(unsigned int){
+    MF_LAYOUT_LANE = 0, MF_LAYOUT_DWORD = 1} mf_layout;
 
 // The lattice of the elements: U needs no table, Q has a table of steps.
-typedef enum mf_profile MF_ENUM_BASE(unsigned int) {
-  MF_PROFILE_U = 0,
-  MF_PROFILE_Q = 1
-} mf_profile;
+typedef enum mf_profile MF_ENUM_BASE(unsigned int){MF_PROFILE_U = 0,
+                                                   MF_PROFILE_Q = 1} mf_profile;
 
 typedef struct mf_weights_info {
   int width, block, q;
@@ -132,10 +134,8 @@ MF_API void mf_weights_free(mf_weights* w);
 
 typedef struct mf_acts mf_acts;
 
-typedef enum mf_acts_format MF_ENUM_BASE(unsigned int) {
-  MF_ACTS_MF8A = 0,
-  MF_ACTS_MF16A = 1
-} mf_acts_format;
+typedef enum mf_acts_format MF_ENUM_BASE(unsigned int){
+    MF_ACTS_MF8A = 0, MF_ACTS_MF16A = 1} mf_acts_format;
 
 typedef struct mf_acts_info {
   size_t rows, cols;
@@ -169,21 +169,15 @@ MF_API void mf_acts_free(mf_acts* x);
 // ---------------------------------------------------------------------------
 // The product
 
-typedef enum mf_output_format MF_ENUM_BASE(unsigned int) {
-  MF_OUT_MF16 = 0,
-  MF_OUT_MF16A = 1
-} mf_output_format;
+typedef enum mf_output_format MF_ENUM_BASE(unsigned int){
+    MF_OUT_MF16 = 0, MF_OUT_MF16A = 1} mf_output_format;
 
-typedef enum mf_device MF_ENUM_BASE(unsigned int) {
-  MF_DEVICE_CPU = 0,
-  MF_DEVICE_CUDA = 1
-} mf_device;
+typedef enum mf_device MF_ENUM_BASE(unsigned int){MF_DEVICE_CPU = 0,
+                                                  MF_DEVICE_CUDA = 1} mf_device;
 
 // MF_KERNEL_REFERENCE is the scalar CPU kernel.
-typedef enum mf_kernel MF_ENUM_BASE(unsigned int) {
-  MF_KERNEL_AUTO = 0,
-  MF_KERNEL_REFERENCE = 1
-} mf_kernel;
+typedef enum mf_kernel MF_ENUM_BASE(unsigned int){
+    MF_KERNEL_AUTO = 0, MF_KERNEL_REFERENCE = 1} mf_kernel;
 
 // The destinations of a product of M weight rows and N activation rows. Every
 // pointer may be NULL.
@@ -234,11 +228,8 @@ MF_API int mf_suggest_ko(const mf_weights* w, const mf_acts* x,
 // without a trip through the host. The conversions to and from floating-point
 // types are casts, as between any two types.
 
-typedef enum mf_dtype MF_ENUM_BASE(unsigned int) {
-  MF_F32 = 0,
-  MF_F16 = 1,
-  MF_BF16 = 2
-} mf_dtype;
+typedef enum mf_dtype MF_ENUM_BASE(unsigned int){MF_F32 = 0, MF_F16 = 1,
+                                                 MF_BF16 = 2} mf_dtype;
 
 // An exponent that the call chooses from the data. The call then reads a result
 // back and waits for its stream.
@@ -299,30 +290,97 @@ MF_API mf_status mf_mul(const mf_acts_ref* a, const mf_acts_ref* b,
                         mf_acts_ref* y, int ko, const mf_options* options);
 
 // ---------------------------------------------------------------------------
+// The functions of a layer on MF-A tensors
+//
+// The activations, the normalisation and the division, computed on the
+// integers of the elements with no trip through a floating-point type, the
+// result rounded once into MF16-A: the same bits on the CPU and on a CUDA
+// device. `y` is MF16-A of the shape of `x` (buffers of the caller), with the
+// output scale 2^ko as its exponent y->kx. The operands are MF8-A or MF16-A in
+// any pair. With ko = MF_AUTO the scale is the smallest under which no result
+// saturates, from the results themselves (the call runs the function twice
+// and waits); a given ko keeps the call asynchronous, unless `flags` is not
+// NULL (the flags are read back, and the call waits).
+//
+//   flags   may be NULL; otherwise it receives, as a bit set, what the
+//           function met: MF_FLAG_INVALID (an element outside the domain: the
+//           logarithm or the root of a negative value, 0 / 0, a negative base
+//           to a power), MF_FLAG_OVERFLOW (a result set to the largest value
+//           of the output scale: the exponential beyond 2^14, a quotient by
+//           zero, the reciprocal root of zero). An invalid element gives the
+//           code 0.
+
+// y = sigmoid(x), tanh(x), x sigmoid(2 sqrt(2/pi) (x + 0.044715 x^3)) (GELU),
+// 2^x, e^x, log2(x), sqrt(x), 1 / sqrt(x), x sigmoid(x) (SiLU): elementwise.
+MF_API mf_status mf_sigmoid(const mf_acts_ref* x, mf_acts_ref* y, int ko,
+                            unsigned* flags, const mf_options* options);
+MF_API mf_status mf_tanh(const mf_acts_ref* x, mf_acts_ref* y, int ko,
+                         unsigned* flags, const mf_options* options);
+MF_API mf_status mf_gelu(const mf_acts_ref* x, mf_acts_ref* y, int ko,
+                         unsigned* flags, const mf_options* options);
+MF_API mf_status mf_exp2(const mf_acts_ref* x, mf_acts_ref* y, int ko,
+                         unsigned* flags, const mf_options* options);
+MF_API mf_status mf_exp(const mf_acts_ref* x, mf_acts_ref* y, int ko,
+                        unsigned* flags, const mf_options* options);
+MF_API mf_status mf_log2(const mf_acts_ref* x, mf_acts_ref* y, int ko,
+                         unsigned* flags, const mf_options* options);
+MF_API mf_status mf_sqrt(const mf_acts_ref* x, mf_acts_ref* y, int ko,
+                         unsigned* flags, const mf_options* options);
+MF_API mf_status mf_rsqrt(const mf_acts_ref* x, mf_acts_ref* y, int ko,
+                          unsigned* flags, const mf_options* options);
+MF_API mf_status mf_silu(const mf_acts_ref* x, mf_acts_ref* y, int ko,
+                         unsigned* flags, const mf_options* options);
+
+// y = x^y_exp and y = x / d, elementwise: the operands have the same shape.
+MF_API mf_status mf_pow(const mf_acts_ref* x, const mf_acts_ref* y_exp,
+                        mf_acts_ref* y, int ko, unsigned* flags,
+                        const mf_options* options);
+MF_API mf_status mf_div(const mf_acts_ref* x, const mf_acts_ref* d,
+                        mf_acts_ref* y, int ko, unsigned* flags,
+                        const mf_options* options);
+
+// y = silu(gate) up in one chain (one rounding), the operands of one shape.
+MF_API mf_status mf_swiglu(const mf_acts_ref* gate, const mf_acts_ref* up,
+                           mf_acts_ref* y, int ko, unsigned* flags,
+                           const mf_options* options);
+
+// y = e^(x - max) / sum along every row of x (the softmax of a token over its
+// features).
+MF_API mf_status mf_softmax(const mf_acts_ref* x, mf_acts_ref* y, int ko,
+                            unsigned* flags, const mf_options* options);
+
+// y = x gain / sqrt(mean of x^2 along the row + eps): `gain` is one row of the
+// columns of x, eps = eps_mantissa 2^eps_exponent is positive.
+MF_API mf_status mf_rmsnorm(const mf_acts_ref* x, const mf_acts_ref* gain,
+                            uint32_t eps_mantissa, int eps_exponent,
+                            mf_acts_ref* y, int ko, unsigned* flags,
+                            const mf_options* options);
+
+// ---------------------------------------------------------------------------
 // MF tensors
 //
 // The general tensors of the core library (mf/core): one element format MF4,
 // MF6, MF8 or MF16 in profile Q or U, a tensor exponent, and an optional
-// multiplier per block of a row. The calls below run on the CPU. A tensor is
-// a weight or an activation: the product takes any two with the same number of
-// columns (and the same block size), accumulates exactly and rounds once.
-// They need a CPU with AVX2 and FMA in a build that has the Intel kernels, and
-// return MF_ERROR_NOT_BUILT otherwise.
+// multiplier per block of a row. A tensor is a weight or an activation: the
+// product takes any two with the same number of columns (and the same block
+// size), accumulates exactly and rounds once.
+//
+// A tensor lives in host memory. The quantizers and the conversions
+// (mf_tensor_from_values, mf_tensor_to_values, mf_tensor_requantize) run on the
+// CPU. The products (mf_tensor_gemm, mf_tensor_gemm_acts, mf_tensor_linear) run
+// on the CPU or on a CUDA device, as `options` selects; the library copies a
+// tensor to a device on its first product there. Everything on the CPU needs a
+// CPU with AVX2 and FMA in a build that has the Intel kernels, and returns
+// MF_ERROR_NOT_BUILT otherwise.
 
 typedef struct mf_tensor mf_tensor;
 
 // The element format of a tensor.
-typedef enum mf_format MF_ENUM_BASE(int) {
-  MF_FORMAT_SAME = -1,  // The format of the first operand (mf_tensor_gemm).
-  MF_FORMAT_MF4Q = 0,
-  MF_FORMAT_MF4U = 1,
-  MF_FORMAT_MF6Q = 2,
-  MF_FORMAT_MF6U = 3,
-  MF_FORMAT_MF8Q = 4,
-  MF_FORMAT_MF8U = 5,
-  MF_FORMAT_MF16Q = 6,
-  MF_FORMAT_MF16U = 7
-} mf_format;
+typedef enum mf_format MF_ENUM_BASE(int){
+    MF_FORMAT_SAME = -1,  // The format of the first operand (mf_tensor_gemm).
+    MF_FORMAT_MF4Q = 0,  MF_FORMAT_MF4U = 1, MF_FORMAT_MF6Q = 2,
+    MF_FORMAT_MF6U = 3,  MF_FORMAT_MF8Q = 4, MF_FORMAT_MF8U = 5,
+    MF_FORMAT_MF16Q = 6, MF_FORMAT_MF16U = 7} mf_format;
 
 // The tensor exponent that mf_tensor_from_values chooses from the data.
 #define MF_TENSOR_AUTO_SCALE 1000

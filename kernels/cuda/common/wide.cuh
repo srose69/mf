@@ -44,29 +44,32 @@ MF_DEVICE void AddShifted(Acc96& a, int t, uint32_t x) {
       : "r"(low), "r"(high), "r"(sign));
 }
 
-// Adds s m 2^x for signed 32-bit `s` and `m`, the product formed as its two
-// words (mul.lo, mul.hi). Acc64 needs |s m 2^x| < 2^63; Acc96 takes the whole
-// shifted product, x <= 31 and |s m| < 2^63.
-MF_DEVICE void AddProductShifted(Acc64& a, int s, int m, uint32_t x) {
-  const uint32_t product_low = static_cast<uint32_t>(s * m);
-  const uint32_t product_high = static_cast<uint32_t>(__mulhi(s, m));
-  const uint32_t low = product_low << x;
-  const uint32_t high = __funnelshift_l(product_low, product_high, x);
+// Adds v s for a signed 32-bit `v` and a `s` below 2^31, the product formed as
+// its two words (mul.wide). Acc64 needs |v s| < 2^63 and the partial sums to
+// stay below it.
+MF_DEVICE void AddProduct(Acc64& a, int v, uint32_t s) {
+  uint32_t low, high;
+  asm("{\n\t.reg .s64 p;\n\t"
+      "mul.wide.s32 p, %2, %3;\n\t"
+      "mov.b64 {%0, %1}, p;\n\t}"
+      : "=r"(low), "=r"(high)
+      : "r"(v), "r"(s));
   asm("add.cc.u32 %0, %0, %2; addc.u32 %1, %1, %3;"
       : "+r"(a.lo), "+r"(a.hi)
       : "r"(low), "r"(high));
 }
 
-MF_DEVICE void AddProductShifted(Acc96& a, int s, int m, uint32_t x) {
-  const uint32_t product_low = static_cast<uint32_t>(s * m);
-  const uint32_t product_high = static_cast<uint32_t>(__mulhi(s, m));
-  const uint32_t sign = (product_high >> 31) != 0 ? 0xFFFFFFFFu : 0u;
-  const uint32_t low = product_low << x;
-  const uint32_t high = __funnelshift_l(product_low, product_high, x);
-  const uint32_t top = __funnelshift_l(product_high, sign, x);
+MF_DEVICE void AddProduct(Acc96& a, int v, uint32_t s) {
+  uint32_t low, high;
+  asm("{\n\t.reg .s64 p;\n\t"
+      "mul.wide.s32 p, %2, %3;\n\t"
+      "mov.b64 {%0, %1}, p;\n\t}"
+      : "=r"(low), "=r"(high)
+      : "r"(v), "r"(s));
+  const uint32_t sign = static_cast<uint32_t>(static_cast<int32_t>(high) >> 31);
   asm("add.cc.u32 %0, %0, %3; addc.cc.u32 %1, %1, %4; addc.u32 %2, %2, %5;"
       : "+r"(a.w0), "+r"(a.w1), "+r"(a.w2)
-      : "r"(low), "r"(high), "r"(top));
+      : "r"(low), "r"(high), "r"(sign));
 }
 
 // Returns a + b.

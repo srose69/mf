@@ -1,10 +1,13 @@
 # Testing, benchmarks and checks
 
-Every result of the library is the exact value rounded once, so the tests compare
-bits, not tolerances: the kernels against a scalar reference, the scalar
-reference against exact integers computed in Python, and the device against the
-host. A change that makes a result depend on the device, the kernel or the thread
-count fails them. This page describes the tests, the mutation builds, the
+Products and MF-A add/mul accumulate exact integers and round once, so their
+tests compare bits, not tolerances: the kernels against a scalar reference,
+the scalar reference against exact integers computed in Python, and the device
+against the host. Nonlinear functions use deterministic integer approximations:
+cross-backend results must agree, while mathematical approximation error is
+checked separately. A change that makes a result depend on the device, the
+kernel or the thread count fails the determinism checks. This page describes
+the tests, the mutation builds, the
 benchmarks, the CUDA diagnostic helpers and the static checks. The build options
 are in [build.md](build.md); the interfaces under test are in
 [c-api.md](c-api.md), [cpp.md](cpp.md), [cuda.md](cuda.md), [python.md](python.md)
@@ -21,8 +24,9 @@ cmake --build --preset release --target check       # the tests whose inputs cha
 
 Every test is a ctest test and a step of the target `check`. A step of `check`
 runs again only when one of its dependencies (the test program, the library, the
-Python files) has changed since its last successful run. The test presets run
-with 16 jobs and print the output of a failing test. Select tests by name with
+Python files) has changed since its last successful run. The `release`, `cpu`
+and `san` test presets run one test at a time (cases inside a test run in parallel)
+and print the output of a failing test; mutation presets use 16 jobs. Select tests by name with
 `ctest --preset release -R <regex>`; the test programs are also ordinary
 executables in `build/<preset>/tests/`.
 
@@ -30,8 +34,12 @@ The presets `cpu` (no CUDA) and `san` (AddressSanitizer and UBSan, CPU only) run
 the same tests. The CUDA tests exist only in a build with CUDA and need a device
 of compute capability 6.1 or newer.
 
-The tests need every weight and activation format. A build with `MF_WEIGHTS` or
-`MF_ACTS` restricted defines no tests and says so at configure time.
+The numerical tests need every weight and activation format. A build with
+`MF_WEIGHTS` or `MF_ACTS` restricted leaves out that suite and says so at
+configure time. `install_smoke` also runs in restricted builds when
+`MF_INSTALL=ON`, without sanitizers or mutations: it checks independently
+configured installed C/C++ consumers, dependency discovery, format macros,
+BSMF selection and all MFW widths/profiles against the scalar reference.
 
 | Variable | Effect |
 |---|---|
@@ -50,6 +58,7 @@ count.
 
 | Test | Checks |
 |---|---|
+| `install_smoke` | installed shared/static/core targets; C-only projects without CXX or toolkit discovery; BSMF selection and unrestricted MFW widths |
 | `core_t_*`, `core_crosscheck`, `core_t_cuda` | the core library `include/mf/core`: codecs, conversion, quantizers, GEMV and GEMM against exact 128-bit integers; every code against a Python decoder |
 | `formats_t_bsmf` | the BSMF format: both layouts, `Relayout`, the parser, profile Q, the encoder |
 | `cpu_t_gemm_bsmf<W>`, `cpu_t_mul_bsmf<W>` | the CPU kernels, for weights of profile U and of profile Q with random step tables, against the scalar reference; every code times every code against the definition of the products |

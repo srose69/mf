@@ -85,6 +85,9 @@ struct Args {
   // an earlier one (see pipeline.cuh).
   unsigned dependency_mask;
   unsigned ctas;  // CTAs of the MF16-A GEMV kernel (host side, 0: all SMs).
+  // Packed MF-A codes, which the GEMM tile reads; the GEMV kernels read planes.
+  const uint8_t* act_codes;
+  unsigned act_code_stride;
 #ifdef MF_PROBE_COUNT
   unsigned long long* probe;  // Bytes and calls of the loads (probe.cuh).
 #endif

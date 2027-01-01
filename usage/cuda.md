@@ -30,7 +30,7 @@ toolkit and the runtime, and the project needs no `CUDA` language of its own.
 | `mf/cuda/tensors.hpp` | `DeviceWeights`, `DeviceMfw`, `DeviceActs`, `DeviceResult`, `Options`, the downloads |
 | `mf/cuda.hpp` | `mf::cuda::Gemm`, the product (BSMF and MFW weights) |
 | `mf/cuda/core.hpp` | `DeviceCoreTensor`, `GemmCore`, `GemmCoreMf16a`: the product of two tensors of the core library, as a host tensor or as MF16-A in device buffers |
-| `mf/cuda/codec.hpp` | tensors of the caller in device memory (`ActRef`), the casts, `Linear`, `Add`, `Multiply` |
+| `mf/cuda/codec.hpp` | tensors of the caller in device memory (`ActRef`), the casts, `Linear`, `Add`, `Multiply`, the functions of a layer |
 
 All are in namespace `mf::cuda`. The classes and functions are exported from
 libmf (static or shared) and can be called from ordinary C++ files.
@@ -91,20 +91,41 @@ tensor and device.
 
 ### `DeviceActs`
 
-`DeviceActs(const ActView&)` decodes the activations on the host into `int8`
-planes of lattice integers (MF8-A: two planes with `K = x0 + 2 x1`; MF16-A:
-three planes with `K = x0 + 2^7 x1 + 2^14 x2`, the sign on every plane) and
-uploads the planes and the scale bytes. `Rows()`, `Cols()`, `Kx()`, `Width()`,
+`DeviceActs(const ActView&)` uploads packed codes and scale bytes; the BSMF GEMM
+tile reads the codes. The GEMV kernels and the MFW tile read int8 planes:
+`Planes(stream)` makes them on the first call, keeps them, and waits for that
+stream before publishing them under a mutex. `Planes()` uses the default
+stream. `Gemm` calls `Planes(options.stream)` when its kernels need them, so
+concurrent first calls on shared const activations cannot read unfinished
+planes, including on `cudaStreamNonBlocking` streams. Prepare them before a
+latency-sensitive GEMV or graph capture; a call that needs to make them during
+capture throws `std::runtime_error` before allocating or launching work.
+`HasPlanes()` checks for them under the same mutex without making them.
+The planes contain `V = K mu` (`mu = 8 .. 15`): two radix-128 planes for MF8-A
+and three for MF16-A, with the sign on every plane.
+`Rows()`, `Cols()`, `Kx()`, `Width()`,
 `Exponent()` (the exponent the output scaling takes: `kx`, or `kx - 11` for
 MF16-A), `Planes()`, `Plane()`, `Scales()`, `ScaleStride()`.
 
 `DeviceActs::Borrow(planes, scales, rows, cols, scale_stride, kx, width)` wraps
 planes and scale bytes that are already in device memory (`planes`: `int8_t`
-planes of `rows x cols`, the second at `planes + rows * cols`; `scales`: rows of
+planes of `rows x cols`, the second at `planes + rows * cols`, and the third
+at `planes + 2 * rows * cols` for MF16-A; `scales`: rows of
 `scale_stride >= cols / 32` bytes). The object does not own them: the caller
 keeps them alive for as long as the object is used. It throws
 `std::invalid_argument` for `rows < 1`, `cols % 32 != 0`, a width other than 8
-or 16, or a short `scale_stride`.
+or 16, or a short `scale_stride`. Such an object serves the GEMV kernels and the
+MFW tile only: a BSMF product that needs the GEMM tile (more tokens than the
+GEMV kernels take) throws `std::invalid_argument`, as the tile reads packed
+codes.
+
+`DeviceActs::BorrowCodes(codes, scales, rows, cols, code_stride, scale_stride,
+kx, width, planes = nullptr)` instead borrows packed MF-A codes and scale bytes
+(the codes in rows of `code_stride >= cols * width / 8` bytes, which and whose
+address are multiples of 16, as the codec makes them; otherwise it throws
+`std::invalid_argument`). The GEMM tile reads them. With `planes` the GEMV
+kernels read those for the few tokens they take; without, the tile takes every
+token. The caller retains the buffers until the stream completes.
 
 ### `DeviceResult`
 
@@ -147,7 +168,7 @@ Errors:
 | Exception | Condition |
 |---|---|
 | `std::invalid_argument` | `w.Cols() != x.Cols()`; `y` is not `w.Rows() x x.Rows()`; a row of the weights, the activations or the outputs too long for the 32-bit indexes of the kernels |
-| `mf::NotBuiltError` (an `std::invalid_argument`) | the pair of formats is not in the build or is excluded by `MF_WEIGHTS` / `MF_ACTS` |
+| `mf::NotBuiltError` (an `std::invalid_argument`) | the BSMF pair is not in the build or is excluded by the consumer's `MF_WEIGHTS` / `MF_ACTS`; for MFW, only the activation choice applies |
 | `std::runtime_error` | a CUDA error (the message starts with `CUDA:`) |
 
 ### `Options`
@@ -164,23 +185,36 @@ The options select kernels and never change a result.
 
 ## Kernels
 
-For a product of `N` activation rows (tokens) the library uses three families:
+For a product of `N` activation rows (tokens) the library has four kernels:
 
-| Family | Used for |
+| Kernel | Used for |
 |---|---|
 | GEMV, `GemvWarps` | the static MF16 output: a warp computes `rows_per_warp` weight rows for 1 to 8 tokens, so a weight row is read once and reused for every token of the group |
 | GEMV, `GemvCtaMf16a` | the MF16-A output: a persistent CTA kernel, `ctas` CTAs, that share the work in units of 32 weight rows (one scale block of the output) |
-| GEMM tile, 64 x 64 | the tokens that are not left to the GEMV kernels; 256 threads, two CTAs per SM for the formats that need more than 128 registers |
+| BSMF GEMM tile | 64 weight rows x 32 tokens (32 rows with two weight planes); packed weights and activation codes, decoded once per K tile in shared memory; 128 threads, launch bounds for four CTAs/SM; the outputs are rounded in the CTA |
+| MFW GEMM tile | MF weights: 64 weight rows x 64 tokens; 256 threads |
 
-With `N <= 8` (and up to a few groups of 8 more, tuned per weight format) all
-tokens go to the GEMV kernels in groups of 8; otherwise the tile takes the first
-tokens in passes of 64 and the GEMV kernels take the remainder if it is small.
-Weights of profile Q always use the tile. All kernels are `dp4a` integer dot
-products: the weights are one or two `int8` planes (two for MF8 weights and for
-MF6 weights of profile Q), the activations two or three planes. The sums are exact
-integers, which is the reason for the bounds on the lattice integers of the
-weights (127 for width 4, 1440 for widths 6 and 8): they keep the partial sums
-inside 32 bits until they are widened.
+With `N <= 8` (or `N <= 16`, tuned per weight format and block) all tokens go to
+the GEMV kernels in groups of 8; otherwise the BSMF tile takes the first tokens
+in passes of 32 (the MFW tile in passes of 64) and the GEMV kernels take the
+remainder if it is at most that many groups. Weights of profile Q always use the
+tile, even at `N = 1`: only profile U has the specialised BSMF GEMV path. This
+matters when choosing a profile for single-token decoding; measure both on the
+target shapes and device. The kernels use integer `dp4a` products, and `dp2a`
+for MF16-A: its lattice
+integers go to int16 lanes (centered on 32767) with the signs as a second
+`dp4a`. The BSMF tile decodes weights and activations once per K tile, when it
+stages them in shared memory; the loop over the chunks does no decoding. The
+GEMV kernels and the MFW tile read int8 planes of the activations.
+
+The sums are exact integers, which is the reason for the bounds on the lattice
+integers of the weights (127 for width 4, 1440 for widths 6 and 8): they keep the
+partial sums inside 32 bits until they are widened. The planes of the
+activations carry the multiplier of the scale byte; the packed codes of the tile
+apply it to the completed lattice dot. The 32 outputs of a scale block of the
+MF16-A result lie in the tile of one CTA, which rounds them from the exact sums
+in its shared memory: the BSMF GEMM is one kernel, with no buffer of sums and no
+scale atomics.
 
 The kernels index a buffer with 32 bits. A product whose weights, activations or
 outputs reach 2^32 bytes (elements) is cut into pieces of weight rows and
@@ -217,8 +251,12 @@ or MF16, profile U or Q, no block scale) have their own class and kernels, in
   activations and the output are `ActRef` tensors in device memory.
 - The result is the same bits as the CPU kernel of
   [cpp.md](cpp.md#mf-weights-without-blocks) and the scalar reference.
-- A build with `MF_WEIGHTS=none` contains these kernels and no BSMF kernels
-  ([build.md](build.md)).
+- With CUDA enabled, every `MF_WEIGHTS` setting builds these kernels for all
+  four widths and both profiles; `MF_WEIGHTS=none` removes BSMF kernels only.
+  `MF_ACTS` still restricts the input activation kernels, and a missing or
+  excluded activation format raises `NotBuiltError`. The consumer macro
+  `MF_WEIGHTS` does not restrict MFW. See the
+  [availability matrix](cpp.md#format-availability) and [build.md](build.md).
 
 The C interface reaches these kernels through `mf_tensor_linear` with
 `MF_DEVICE_CUDA` for a tensor without blocks ([c-api.md](c-api.md#mf-tensors)),
@@ -227,10 +265,11 @@ device with `mf_tensor_gemm` and `mf_tensor_gemm_acts`, over `mf::cuda::GemmCore
 and `GemmCoreMf16a` of `mf/cuda/core.hpp`: the tensors stay in the library, the
 product copies the operands to the device once and keeps the copy. `GemmCore`
 returns a tensor in host memory; `GemmCoreMf16a` writes MF16-A into device
-buffers: the exact sums go to a buffer of the library for the stream (it grows
-and is not freed) and a small kernel rounds every block of 32 outputs with its
+buffers: the exact sums go to the library's stream workspace and a small kernel
+rounds every block of 32 outputs with its
 scale byte. The result is the same bits as the CPU with `alpha = 1` and no `C`;
-the block size of a tensor with blocks is a multiple of 32.
+the block size of a tensor with blocks is a multiple of 32. See
+[Releasing CUDA workspaces](c-api.md#releasing-cuda-workspaces) for cache lifetime.
 
 ## MF-A tensors in device memory
 
@@ -255,12 +294,18 @@ number of columns.
 | `CastWeights(dw, Dtype, out, stream)` | the same for `DeviceWeights` | no |
 | `Linear(dw, x, y, ko, stream)` | `y = x W^T` exact, rounded once to MF16-A; `y` has `width` 16, `x.rows` rows and `dw.Rows()` columns; sets `y.kx = ko` | no |
 | `Add(a, b, y, ko, stream)`, `Multiply(a, b, y, ko, stream)` | elementwise, exact, rounded once to MF16-A with scale 2^ko; the operands MF8-A or MF16-A in any pair, same shape as `y`; sets `y.kx = ko` | no |
-| `ActivationL1(x, stream)` | the largest row sum of `abs(K) * mu * 2^x` over the elements, the activation factor of the output bound (`mf::ActivationL1` on the host) | yes |
+| `ActivationL1(x, stream)` | the largest row sum of `abs(K) * mu * 2^e`, where `e` is the exponent in the block's scale byte, the activation factor of the output bound (`mf::ActivationL1` on the host) | yes |
 | `PeakExponent(x, stream)` | `e` such that every value of `x` is below 2^e (`INT32_MIN` for zeros) | yes |
 
 `Add` needs the exponents `kx - h` of its operands (`h` 5 for MF8-A, 16 for
 MF16-A) to differ by at most `kMaxAddExponentGap` (64). The casts to `kF32` are
 exact; those to `kF16` and `kBf16` round to nearest, ties to even.
+
+`CastWeights` decodes BSMF weights into an ordinary floating-point buffer and
+uses double intermediates as the CPU decoder does (see
+[Conversion to float](formats.md#conversion-to-float)). It is not part of
+`Gemm` or `Linear`: their kernels read packed MF weights and compute integer
+products, without this float/double conversion.
 
 All of them throw `std::invalid_argument` for a null pointer, zero rows or
 columns, `cols % 32 != 0` where required, a width other than 8 or 16, an exponent
@@ -268,11 +313,24 @@ outside the 16-bit range, operands of different shapes or an output of the wrong
 width, and `std::runtime_error` for a CUDA error. They do not check that a pointer
 is in device memory.
 
-`Linear` makes the `int8` planes of its operand from the codes in a workspace of
-the library, then calls the same kernels as `Gemm`. The workspace is device
-memory that belongs to a (device, stream) pair, grows when needed and is not freed;
-the calls on one pair are serialised on the host while they enqueue, and run in
-stream order on the device.
+BSMF `Linear` passes the packed MF-A codes to the GEMM tile as they are, and
+makes int8 planes in the workspace only when the GEMV kernels may run (at most
+16 tokens, or a remainder of at most 16 after full passes of 32). `LinearMfw`
+makes int8 planes for the MFW kernels. The workspace grows on demand for each
+device and stream ID. Calls using the same workspace enqueue serially on the
+host and run in stream order on the device. Call `mf::cuda::TrimWorkspace()`
+to release cached scratch on the current device. It waits for outstanding
+work that may use the workspace.
+
+For graph capture use the overloads
+`Linear(w, x, y, ko, LinearWorkspace{data, bytes}, stream)` and
+`LinearMfw(w, x, y, ko, LinearWorkspace{data, bytes}, stream)` with caller-owned
+device memory. `LinearWorkspaceBytes(w, x)` returns the required size (zero
+when BSMF uses only the packed-code tile). Allocate it before capture, aligned
+to 16 bytes, and keep it until every graph replay using it has completed and
+the graph will no longer be launched. Do not share it between concurrent
+streams or graph replays without ordering their use. These overloads allocate
+no workspace and are unaffected by `TrimWorkspace()`.
 
 ```cpp
 #include <cstdio>
@@ -323,16 +381,39 @@ int main() {
 
 (The example frees nothing and checks no `cudaMalloc`; production code does both.)
 
+The functions of a layer work on the same tensors:
+
+```cpp
+mf::cuda::SwiGlu(gate, up, y, ko, stream);          // silu(gate) up
+mf::cuda::Apply(mf::Function::kSoftmax, x, y, ko, nullptr, stream);
+mf::cuda::Apply(mf::Function::kDivide, x, x2, y, ko, &flags, stream);
+mf::cuda::RmsNorm(x, gain, eps_mantissa, eps_exponent, y, ko, stream);
+```
+
+`mf::Function` (`mf/ops.hpp`) lists them: sigmoid, tanh, GELU (tanh form),
+exp2, exp, log2, sqrt, rsqrt, SiLU, softmax along the rows, pow, divide and
+SwiGLU. The result is the bits of the host. A given `ko` keeps the call
+asynchronous; `mf::kAutoOutputScale` runs the function twice and waits for the
+stream, and so does a non-null `flags`.
+
 ## Streams and synchronization
 
 - `Gemm`, `Linear`, the casts, `Add` and `Multiply` are asynchronous on their
   stream. `FindExponent`, `ActivationL1` and `PeakExponent` read a result back and
-  wait for the stream.
+  wait for the stream. The first `Gemm` that needs owned activation planes also
+  waits for its stream while preparing them; subsequent calls do not.
 - The constructors of `DeviceWeights` and `DeviceActs` upload on the default
   stream and return when the data is on the device. The downloads synchronize as
   described above.
 - A buffer, a `DeviceActs` or a `DeviceResult` must stay alive until the stream
   has finished with it.
+- Prepare owned activation planes and allocate caller-owned `LinearWorkspace`
+  before graph capture. Cached-workspace paths reject capture even after
+  warmup: the cache can grow or be trimmed, so a graph must not retain its
+  pointers. BSMF `Linear` needs no workspace for profile Q or a tile-only token
+  count and can be captured as it is. Outside capture, warm up cached `Linear`
+  and `LinearMfw` on the same stream at the largest required plane size to avoid
+  allocation in a latency-sensitive call; a BSMF warmup must exercise GEMV.
 - The C interface adds `mf_options.stream` for the calls on tensors of the
   caller; `mf_gemm` takes no stream and waits for the device.
 
@@ -345,6 +426,11 @@ not check that the current device matches the object. The workspaces of `Linear`
 and the codec are per device and stream. The C interface does this for you: it
 keeps one device copy of the weights per `cuda_device`, sets that device for the
 call and restores the previous one.
+
+The destructors of `DeviceWeights`, `DeviceMfw`, `DeviceActs` and `DeviceResult`
+may run with any current device: they release their buffers with `cudaFree`.
+Wait for all streams using an object before destroying it; do not reset its
+device while the object is alive.
 
 ```cpp
 for (int d = 0; d < devices; ++d) {
@@ -363,11 +449,14 @@ Every device returns the same bits, whatever its generation.
 
 Const calls on shared `DeviceWeights` and `DeviceActs` from several threads are
 safe. A `DeviceResult` is written by the product: one thread at a time. The
-workspace of the codec functions is locked per (device, stream). The scratch
-buffers of the `core` CUDA library (`mf/core/*.cuh`) belong to a host thread and
-to the device that was current when they were made, so each host thread uses one
-device at a time; `mf_tensor_gemm` and `mf_tensor_gemm_acts` follow the same
-rule.
+workspace of the codec functions is locked per (device, stream ID), with separate
+entries for each host thread's per-thread default stream. The scratch buffers
+of the `core` CUDA library (`mf/core/*.cuh`) are cached per host thread, device
+and stream ID. One host thread may switch devices between calls to
+`mf_tensor_gemm` or `mf_tensor_gemm_acts`; their C API options select the device
+and restore the caller's previous one. Different streams have different scratch
+buffers. The caller must keep buffers alive and order their producers and
+consumers across streams.
 
 ## Without CUDA
 

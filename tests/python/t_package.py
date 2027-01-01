@@ -144,6 +144,49 @@ for width, block in ((4, 8), (4, 16), (6, 32), (8, 16), (8, 32)):
             check(
                 not top.any(), f"{output}: suggest_ko lets an output saturate"
             )
+# Native operations on mf.Acts, with mixed widths and no PyTorch import.
+torch_was_loaded = "torch" in sys.modules
+import mf.ops
+
+check(("torch" in sys.modules) == torch_was_loaded, "mf.ops imports PyTorch")
+ones = mf.Acts.encode(np.ones((2, 32)), width=8)
+twos = mf.Acts.encode(np.full((2, 32), 2.0), width=16)
+gain = mf.Acts.encode(np.ones((1, 32)), width=16)
+for name, args, expected in (
+    ("add", (ones, twos), 3),
+    ("mul", (ones, twos), 2),
+    ("div", (ones, twos), 0.5),
+    ("pow", (twos, twos), 4),
+    ("sigmoid", (ones,), 1 / (1 + np.exp(-1))),
+    ("tanh", (ones,), np.tanh(1)),
+    ("gelu", (ones,), 0.5 * (1 + np.tanh(np.sqrt(2 / np.pi) * 1.044715))),
+    ("silu", (ones,), 1 / (1 + np.exp(-1))),
+    ("swiglu", (ones, twos), 2 / (1 + np.exp(-1))),
+    ("exp2", (ones,), 2),
+    ("exp", (ones,), np.e),
+    ("log2", (twos,), 1),
+    ("sqrt", (ones,), 1),
+    ("rsqrt", (ones,), 1),
+    ("softmax", (twos,), 1 / 32),
+    ("rms_norm", (twos, gain), 1),
+):
+    op = getattr(mf.ops, name)
+    result = op(*args)
+    check(
+        isinstance(result, mf.Acts)
+        and result.width == 16
+        and result.shape == ones.shape
+        and np.allclose(result.decode(), expected, rtol=1e-4)
+        and op(*args, ko=result.kx).to_bytes() == result.to_bytes(),
+        f"mf.ops.{name}: values, representation and fixed exponent",
+    )
+check(
+    np.allclose(
+        mf.ops.softmax(mf.ops.swiglu(ones, twos)).decode(), 1 / 32, rtol=1e-4
+    ),
+    "chain mf.ops outputs directly",
+)
+
 # a list as input, and the errors
 w = mf.Weights.encode([[0.5, -1.0] * 16] * 3, 4, 16)
 check(w.shape == (3, 32), "a list as input")
@@ -185,6 +228,11 @@ for bad in (
     lambda: mf.Acts.encode(np.ones((1, 32)), kx=2**32 - 4),
     lambda: mf.Acts.encode(np.ones((1, 32)), kx=-4.5),
     lambda: mf.gemm(w, mf.Acts.encode(np.ones((1, 32))), ko=2**32 + 1),
+    lambda: mf.ops.silu(ones, ko=2**32 + 1),
+    lambda: mf.ops.add(ones, gain),
+    lambda: mf.ops.add(ones, np.ones((2, 32))),
+    lambda: mf.ops.rms_norm(ones, twos),
+    lambda: mf.ops.rms_norm(ones, gain, eps=0),
 ):
     try:
         bad()

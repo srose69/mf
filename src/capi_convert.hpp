@@ -30,7 +30,7 @@ inline uint16_t FloatToBf16(float f) {
 }
 
 inline float HalfToFloat(uint16_t h) {
-  const uint32_t sign = uint32_t(h & 0x8000u) << 16;
+  const uint32_t sign = (h & 0x8000u) << 16;
   const int exponent = (h >> 10) & 31;
   uint32_t fraction = h & 0x3FFu, bits = 0;
   if (exponent == 0) {

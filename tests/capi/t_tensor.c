@@ -11,6 +11,8 @@
 
 #include "mf/mf.h"
 
+/* The counters of the test. */
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
 static int fails, cases;
 static void check(int ok, const char* what) {
   ++cases;
@@ -18,6 +20,10 @@ static void check(int ok, const char* what) {
     ++fails;
     printf("FAIL %s (%s)\n", what, mf_last_error());
   }
+}
+/* the bytes of two buffers are equal */
+static int same_bytes(const void* a, const void* b, size_t n) {
+  return memcmp(a, b, n) == 0;
 }
 static int status_is(mf_status got, mf_status want, const char* what) {
   check(got == want, what);
@@ -28,7 +34,7 @@ static int equals_rounded(const float* got, const double* want, size_t n) {
   size_t i;
   for (i = 0; i < n; ++i) {
     const float f = (float)want[i];
-    if (memcmp(&f, &got[i], sizeof f) != 0) return 0;
+    if (!same_bytes(&f, &got[i], sizeof f)) return 0;
   }
   return 1;
 }
@@ -57,7 +63,7 @@ static void test_round_trip(void) {
             info.scale == 0 && info.block == 0 && info.flags == 0,
         "info");
   check(mf_tensor_to_values(t, MF_F32, back) == MF_OK &&
-            memcmp(v, back, sizeof v) == 0,
+            same_bytes(v, back, sizeof v),
         "MF8-U round trip");
   /* the values in bfloat16: the 8-bit grid points fit its 8-bit significand */
   check(mf_tensor_to_values(t, MF_BF16, hb) == MF_OK, "to bf16");
@@ -68,19 +74,20 @@ static void test_round_trip(void) {
                 "requantize to MF16-U")) {
     memset(back, 0, sizeof back);
     check(mf_tensor_to_values(t16, MF_F32, back) == MF_OK &&
-              memcmp(v, back, sizeof v) == 0,
+              same_bytes(v, back, sizeof v),
           "MF16-U holds the MF8-U values");
     mf_tensor_free(t16);
   }
   mf_tensor_free(t);
   /* automatic exponent: the largest value does not saturate */
   {
-    float big[4] = {1000.0f, -3.0f, 0.5f, 0.0f}, out[4];
+    const float big[4] = {1000.0f, -3.0f, 0.5f, 0.0f};
     mf_tensor* a = NULL;
     if (status_is(mf_tensor_from_values(big, MF_F32, 1, 4, MF_FORMAT_MF16U,
                                         MF_TENSOR_AUTO_SCALE, 0, &a),
                   MF_OK, "auto scale")) {
       mf_tensor_get_info(a, &info);
+      float out[4];
       check(info.scale > 0 && info.flags == 0, "auto scale is above 0");
       mf_tensor_to_values(a, MF_F32, out);
       check(fabsf(out[0] - 1000.0f) < 1.0f && out[3] == 0.0f, "auto values");
@@ -161,7 +168,7 @@ static void test_product(void) {
   if (status_is(mf_tensor_gemm(ta, tb, tc, &opt, NULL, &td), MF_OK,
                 "gemm with C")) {
     check(mf_tensor_to_values(td, MF_F32, y) == MF_OK &&
-              memcmp(y, want, sizeof y) == 0,
+              same_bytes(y, want, sizeof y),
           "2 A B^T + C");
     mf_tensor_free(td);
   }
@@ -181,12 +188,12 @@ static void test_blocks(void) {
   mf_tensor_info info;
   unsigned s = 7u;
   size_t i, r, o, k;
-  for (i = 0; i < kRows * kCols; ++i) {
+  for (i = 0; i < (size_t)kRows * kCols; ++i) {
     s = s * 1103515245u + 12345u;
     x[i] = ((float)((s >> 8) & 0xFFFF) / 65536.0f - 0.5f) *
            (1.0f + (float)(i / 32 % 5));
   }
-  for (i = 0; i < kOut * kCols; ++i) {
+  for (i = 0; i < (size_t)kOut * kCols; ++i) {
     s = s * 1103515245u + 12345u;
     w[i] = ((float)((s >> 8) & 0xFFFF) / 65536.0f - 0.5f) * 0.1f;
   }
@@ -212,11 +219,11 @@ static void test_blocks(void) {
   check(product_values(tx, tw, kRows, kOut, MF_AUTO, y), "blocked");
   {
     double peak = 0;
-    for (i = 0; i < kRows * kOut; ++i)
+    for (i = 0; i < (size_t)kRows * kOut; ++i)
       if (fabs(exact[i]) > peak) peak = fabs(exact[i]);
     /* MF16-A keeps 15 bits of every block: the error is far below 2^-12 of the
        largest sum */
-    for (i = 0; i < kRows * kOut; ++i)
+    for (i = 0; i < (size_t)kRows * kOut; ++i)
       if (fabs((double)y[i] - exact[i]) > peak * 0x1p-12) {
         check(0, "blocked product");
         break;
@@ -264,7 +271,7 @@ static void test_flags(void) {
 }
 
 static void test_errors(void) {
-  float v[64] = {0};
+  const float v[64] = {0};
   mf_tensor *t = NULL, *u = NULL, *d = NULL;
   mf_tensor_info info;
   status_is(mf_tensor_from_values(NULL, MF_F32, 1, 4, MF_FORMAT_MF8U, 0, 0, &t),
@@ -273,6 +280,7 @@ static void test_errors(void) {
             MF_ERROR_ARGUMENT, "out NULL");
   status_is(mf_tensor_from_values(v, MF_F32, 0, 4, MF_FORMAT_MF8U, 0, 0, &t),
             MF_ERROR_ARGUMENT, "zero rows");
+  /* NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange): invalid */
   status_is(mf_tensor_from_values(v, MF_F32, 1, 4, (mf_format)99, 0, 0, &t),
             MF_ERROR_ARGUMENT, "unknown format");
   status_is(mf_tensor_from_values(v, MF_F32, 1, 4, MF_FORMAT_SAME, 0, 0, &t),
@@ -281,7 +289,9 @@ static void test_errors(void) {
             MF_ERROR_ARGUMENT, "scale out of range");
   status_is(mf_tensor_from_values(v, MF_F32, 1, 4, MF_FORMAT_MF8U, 0, 12, &t),
             MF_ERROR_ARGUMENT, "block not a multiple of 8");
+  /* NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange): invalid */
   status_is(
+      /* NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange) */
       mf_tensor_from_values(v, (mf_dtype)7, 1, 4, MF_FORMAT_MF8U, 0, 0, &t),
       MF_ERROR_ARGUMENT, "unknown element type");
   check(t == NULL, "no tensor after an error");
@@ -326,12 +336,12 @@ static void linear_case(mf_format wf, int block, int xw, int exact,
   mf_tensor* w = NULL;
   unsigned s = 99u;
   size_t i, n, m, k;
-  for (i = 0; i < kN * kK; ++i) {
+  for (i = 0; i < (size_t)kN * kK; ++i) {
     s = s * 1103515245u + 12345u;
     xv[i] = exact ? (float)((int)((s >> 10) % 33) - 16) / 8.0f
                   : ((float)((s >> 8) & 0xFFFF) / 65536.0f - 0.5f) * 2.0f;
   }
-  for (i = 0; i < kM * kK; ++i) {
+  for (i = 0; i < (size_t)kM * kK; ++i) {
     s = s * 1103515245u + 12345u;
     wv[i] = exact ? (float)((int)((s >> 10) % 13) - 6) / 2.0f
                   : ((float)((s >> 8) & 0xFFFF) / 65536.0f - 0.5f) * 0.6f;
@@ -355,7 +365,7 @@ static void linear_case(mf_format wf, int block, int xw, int exact,
     }
   if (exact) {
     int representable = 1;
-    for (i = 0; i < kN * kM; ++i)
+    for (i = 0; i < (size_t)kN * kM; ++i)
       if ((double)sums[i] != exact_sums[i]) representable = 0;
     check(representable, "the sums are exact in float");
     check(mf_tensor_linear(w, &x, &y, 0, NULL) == MF_OK, name);
@@ -370,7 +380,7 @@ static void linear_case(mf_format wf, int block, int xw, int exact,
     int ok = 1;
     check(mf_tensor_linear(w, &x, &y, MF_AUTO, NULL) == MF_OK, name);
     check(mf_acts_to_values(&y, MF_F32, decoded, NULL) == MF_OK, name);
-    for (i = 0; i < kN * kM; ++i)
+    for (i = 0; i < (size_t)kN * kM; ++i)
       if (fabs((double)decoded[i] - exact_sums[i]) > peak * 0x1p-10) ok = 0;
     check(ok, "values of MF_AUTO");
   }
@@ -396,7 +406,7 @@ static void test_linear(void) {
     linear_case(MF_FORMAT_MF16U, 0, widths[i], 0, "MF16-U weights");
   }
   {
-    float v[64] = {0};
+    const float v[64] = {0};
     unsigned char c[128] = {0}, sc[16] = {0}, yc[64] = {0}, ys[16] = {0};
     mf_acts_ref x = {c, sc, 1, 64, 16, 0}, y = {yc, ys, 1, 2, 16, 0};
     mf_tensor *w = NULL, *w32 = NULL, *blocked = NULL;

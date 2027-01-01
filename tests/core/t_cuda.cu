@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "mf/core/gemm.cuh"
+#include "mf/core/gemm.hpp"
 #include "mf/core/quant.hpp"
 #include "support/harness.hpp"
 using namespace mf::core;
@@ -110,6 +111,57 @@ void RunCase(const Case& c, std::mt19937& g) {
       ++mf_test::Cases();
     }
 }
+
+void CheckScratchDevicesAndStreams(int first) {
+  std::mt19937 g(93);
+  const Tensor a = Make(g, 130, 512, Format::kMF8U, 0, 0, 0),
+               b = Make(g, 65, 512, Format::kMF4U, 0, 0, 0),
+               c = Make(g, 65, 512, Format::kMF4U, 0, 0, 0);
+  const DeviceTensor da(a), db(b), dc(c);
+  std::vector<i128> want_b, want_c;
+  GemmSums(a, b, want_b);
+  GemmSums(a, c, want_c);
+  const size_t bytes = want_b.size() * sizeof(i128);
+  i128 *out_b = nullptr, *out_c = nullptr;
+  cudaStream_t sb = nullptr, sc = nullptr;
+  MF_CUDA_CHECK(cudaMalloc(&out_b, bytes));
+  MF_CUDA_CHECK(cudaMalloc(&out_c, bytes));
+  MF_CUDA_CHECK(cudaStreamCreateWithFlags(&sb, cudaStreamNonBlocking));
+  MF_CUDA_CHECK(cudaStreamCreateWithFlags(&sc, cudaStreamNonBlocking));
+  cuda::GemmSums(da, db, out_b, sb);
+  cuda::GemmSums(da, dc, out_c, sc);
+  MF_CUDA_CHECK(cudaStreamDestroy(sb));
+  MF_CUDA_CHECK(cudaStreamDestroy(sc));
+  cuda::TrimScratch();
+  std::vector<i128> got_b(want_b.size()), got_c(want_c.size());
+  MF_CUDA_CHECK(cudaMemcpy(got_b.data(), out_b, bytes, cudaMemcpyDeviceToHost));
+  MF_CUDA_CHECK(cudaMemcpy(got_c.data(), out_c, bytes, cudaMemcpyDeviceToHost));
+  MF_EXPECT(got_b == want_b && got_c == want_c, "core scratch on two streams");
+  MF_CUDA_CHECK(cudaFree(out_b));
+  MF_CUDA_CHECK(cudaFree(out_c));
+
+  int devices = 0;
+  MF_CUDA_CHECK(cudaGetDeviceCount(&devices));
+  if (devices < 2) return;
+  const Tensor want = ref::Gemm(a, b);
+  MF_EXPECT(Same(cuda::Gemm(da, db), want), "first device before switching");
+  MF_CUDA_CHECK(cudaSetDevice(first == 0 ? 1 : 0));
+  const DeviceTensor other_a(a), other_b(b);
+  MF_EXPECT(Same(cuda::Gemm(other_a, other_b), want),
+            "core scratch on second device");
+  bool rejected = false;
+  try {
+    cuda::GemmOut(da, db, {});
+  } catch (const std::invalid_argument&) {
+    rejected = true;
+  }
+  MF_EXPECT(rejected,
+            "core operands on the wrong GPU are rejected before launch");
+  cuda::TrimScratch();
+  MF_CUDA_CHECK(cudaSetDevice(first));
+  MF_EXPECT(Same(cuda::Gemm(da, db), want),
+            "first device after switching back");
+}
 }  // namespace
 
 int main(int argc, char** /*argv*/) {
@@ -118,6 +170,7 @@ int main(int argc, char** /*argv*/) {
   cudaDeviceProp pr{};
   MF_CUDA_CHECK(cudaGetDeviceProperties(&pr, dev));
   printf("device: %s\n", pr.name);
+  CheckScratchDevicesAndStreams(dev);
   const bool quick = argc > 1;
   std::mt19937 g(2026);
   std::vector<Case> list;

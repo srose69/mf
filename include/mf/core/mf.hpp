@@ -75,13 +75,9 @@ enum class Format : uint8_t {
   kCount,
   kSame = kCount
 };
-enum Flag : unsigned {
-  kNv = 1,
-  kOf = 2,
-  kNx = 4,
-  kUf = 8
-};  // NOLINT(performance-enum-size): unsigned, so that OF | NX is the unsigned
-    // of Result::flags
+// Unsigned, so that OF | NX is the unsigned of Result::flags.
+// NOLINTNEXTLINE(performance-enum-size)
+enum Flag : unsigned { kNv = 1, kOf = 2, kNx = 4, kUf = 8 };
 inline constexpr int kAutoScale = 1000;
 inline constexpr int kMinScale = -160, kMaxScale = 160;
 struct Result {
@@ -351,9 +347,10 @@ template <class T, size_t kAl = 64>
 struct AlignedAlloc {
   using value_type = T;
   AlignedAlloc() = default;
-  // cppcheck-suppress noExplicitConstructor ; the converting constructor
-  // between the rebound allocators is required of an allocator
+  // The converting constructor between the rebound allocators is required of
+  // an allocator.
   template <class U>
+  // cppcheck-suppress noExplicitConstructor
   AlignedAlloc(const AlignedAlloc<U, kAl>& /*unused*/) {}
   template <class U>
   struct rebind {

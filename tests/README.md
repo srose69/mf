@@ -3,8 +3,13 @@
 Every test is a ctest test and a step of the CMake target `check`. A test of the
 kernels of one weight format links the objects of that format alone, so a change
 of `kernels/<arch>/.../bsmf<W>` runs the tests of BSMF<W> again and no others.
-The tests need every weight and activation format (`MF_WEIGHTS=all`,
-`MF_ACTS=all`).
+The numerical tests need every weight and activation format (`MF_WEIGHTS=all`,
+`MF_ACTS=all`). `install_smoke` also runs in restricted builds when
+`MF_INSTALL=ON`, without sanitizers or mutations. It installs into a private
+build-tree prefix, builds independent C / C++ shared, static and core consumers,
+checks that shared/core discovery needs no OpenMP or CUDA toolkit, rejects a
+C-only static consumer, and checks BSMF selection and every MFW width/profile
+against the scalar reference (including rejected activation formats).
 
 ```
 cmake --preset release
@@ -18,6 +23,7 @@ the same tests.
 
 | Test | Checks |
 |---|---|
+| `install_smoke` | installed package, C-only shared linking, dependency discovery, consumer macros and restricted BSMF / MFW products |
 | `core_t_*`, `core_crosscheck`, `core_t_cuda` | the core library `include/mf/core`: codecs, conversion, quantizers, GEMV and GEMM against exact 128-bit integers; every code against a Python decoder |
 | `formats_t_bsmf` | the BSMF format: both layouts, `Relayout`, the parser, profile Q, the encoder |
 | `cpu_t_gemm_bsmf<W>`, `cpu_t_mul_bsmf<W>` | the CPU kernels (profile U and profile Q) against the scalar reference; every code times every code |
@@ -32,6 +38,11 @@ the same tests.
 | `capi_t_tensor` | the MF tensors of the C interface |
 | `python_t_bsmf`, `python_t_encode`, `python_selftest_*` | the kernels and the encoders against exact Python integers |
 | `python_t_package`, `python_t_torch` | the package `mf` and `mf.torch` |
+
+CI also builds restricted CPU wheels via `CMAKE_ARGS` (`none` / MF8-A and
+`bsmf4_b16` / MF16-A). `python/t_restricted.py` checks installed NumPy and
+PyTorch products and `MF_ERROR_NOT_BUILT` for absent pairs; it is separate
+from the full-format numerical suite.
 
 The cases of a test run in parallel (`support/harness.hpp`, `support/harness.py`).
 `MF_TEST_THREADS` sets the number of cases in flight, `MF_TEST_INNER` the

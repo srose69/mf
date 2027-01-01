@@ -127,7 +127,7 @@ void CheckParser(std::mt19937& g) {
 void CheckLattice() {
   for (int f = 0; f < int(mf::core::Format::kCount); ++f) {
     const mf::core::QU& q = mf::core::Qu(static_cast<mf::core::Format>(f));
-    int32_t steps[32];
+    int32_t steps[32]{};
     for (int g = 0; g < q.nG; ++g) steps[g] = q.D[g];
     const mf::MfwLattice lattice = mf::MakeMfwLattice(q.w, steps);
     bool same = true;
@@ -151,6 +151,14 @@ void CheckLattice() {
 }  // namespace
 
 int main() {
+  bool rejected = false;
+  try {
+    mf::BlankMfw({}, 0, nullptr);
+  } catch (const std::invalid_argument&) {
+    rejected = true;
+  }
+  MF_EXPECT(rejected, "blank MFW requires room for its header");
+
   std::mt19937 g(2026);
   for (const int w : kWidths) {
     for (const size_t rows :

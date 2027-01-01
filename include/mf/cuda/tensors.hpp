@@ -6,6 +6,8 @@
 #define MF_CUDA_TENSORS_HPP_
 #include <cuda_runtime.h>
 
+#include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -107,11 +109,15 @@ class DeviceMfw {
   size_t M_ = 0, K_ = 0, element_stride_ = 0;
   int w_ = 0, exponent_ = 0;
 };
-// Activations in device memory: int8 planes of the lattice integers (N x K
-// each, plane p at Planes() + p Plane()) and the scale byte of every block of
-// 32 (N rows of ScaleStride() bytes). MF8-A: two planes, K = x0 + 2 x1 (|K| <=
-// 182); MF16-A: three, K16 = x0 + 2^7 x1 + 2^14 x2 with the sign on every plane
-// (|x0|, |x1| <= 127, |x2| <= 2).
+// Activations in device memory: the packed codes, which the GEMM tile reads,
+// and the int8 planes, which the GEMV kernels and the tile of MF weights read.
+// An owned object makes the planes on the first call of Planes(). The planes
+// hold the weighted lattice integers V = K mu (the lattice integer of a code
+// times the multiplier mu = 8 .. 15 of the scale byte of its block; N x K each,
+// plane p at Planes() + p Plane()) and the scale byte of every block of 32 (N
+// rows of ScaleStride() bytes). MF8-A: two planes, V = x0 + 2^7 x1 (V <= 2730);
+// MF16-A: three, V = x0 + 2^7 x1 + 2^14 x2 (V <= 721890), the sign on every
+// plane (|x0|, |x1| <= 127, |x2| <= 44).
 class DeviceActs {
  public:
   explicit DeviceActs(const ActView& x);
@@ -121,6 +127,14 @@ class DeviceActs {
   // as the object is used.
   static DeviceActs Borrow(int8_t* planes, uint8_t* scales, size_t rows,
                            size_t cols, size_t scale_stride, int kx, int width);
+  // Packed codes without a materialized int8-plane buffer (GEMM).
+  // The GEMM tile reads the packed codes (code_stride bytes a row), the GEMV
+  // kernels the planes, which may be null: such an object has the tile for
+  // every token.
+  static DeviceActs BorrowCodes(const void* codes, uint8_t* scales, size_t rows,
+                                size_t cols, size_t code_stride,
+                                size_t scale_stride, int kx, int width,
+                                int8_t* planes = nullptr);
   ~DeviceActs();
   DeviceActs(DeviceActs&& o) noexcept { *this = std::move(o); }
   DeviceActs& operator=(DeviceActs&& o) noexcept;
@@ -135,38 +149,32 @@ class DeviceActs {
   [[nodiscard]] int Exponent() const {
     return w_ == 16 ? kx_ - 11 : kx_;
   }  // what Mf16Scales takes (ActView::Exponent)
-  [[nodiscard]] const int8_t* Planes() const { return x0_; }
+  [[nodiscard]] const int8_t* Planes() const;
+  // On first use of owned codes, builds the planes on stream and waits before
+  // publishing them. During graph capture the planes must already exist.
+  [[nodiscard]] const int8_t* Planes(cudaStream_t stream) const;
+  [[nodiscard]] bool HasPlanes() const {
+    if (!planes_mutex_) return x0_ != nullptr;
+    const std::lock_guard<std::mutex> lock(*planes_mutex_);
+    return x0_ != nullptr;
+  }
   [[nodiscard]] size_t Plane() const { return N_ * K_; }
   [[nodiscard]] const uint8_t* Scales() const { return xs_; }
   [[nodiscard]] size_t ScaleStride() const { return xs_stride_; }
+  [[nodiscard]] const uint8_t* Codes() const { return codes_; }
+  [[nodiscard]] size_t CodeStride() const { return code_stride_; }
 
  private:
   DeviceActs() = default;
-  int8_t* x0_ = nullptr;
+  mutable int8_t* x0_ = nullptr;
+  std::unique_ptr<std::mutex> planes_mutex_;
   uint8_t* xs_ = nullptr;
+  uint8_t* codes_ = nullptr;
+  size_t code_stride_ = 0;
   size_t N_ = 0, K_ = 0, xs_stride_ = 0;
   int kx_ = 0, w_ = 8;
   bool owned_ = true;
 };
-// The two int8 planes of an MF8 lattice integer: x0 + 2 x1 = k, |x0|, |x1| <=
-// 127.
-inline void SplitK(int k, int8_t& x0, int8_t& x1) {
-  if (k > 127 || k < -127) {
-    x0 = 0;
-    x1 = int8_t(k / 2);
-  } else {
-    x0 = int8_t(k);
-    x1 = 0;
-  }
-}
-// The three int8 planes of an MF16 lattice integer: x0 + 2^7 x1 + 2^14 x2 = k,
-// the sign on every plane (|k| <= 48126).
-inline void SplitK16(int k, int8_t& x0, int8_t& x1, int8_t& x2) {
-  const int s = k < 0 ? -1 : 1, m = k < 0 ? -k : k;
-  x0 = int8_t(s * (m & 127));
-  x1 = int8_t(s * ((m >> 7) & 127));
-  x2 = int8_t(s * (m >> 14));
-}
 
 // The outputs of a product of M weight rows and N activation rows in device
 // memory: MF16 codes M x N (index m N + n), or MF16-A codes Y[n][m] (N rows of

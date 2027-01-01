@@ -119,10 +119,10 @@ symbols (`mf::cuda::kernels::<Function><args>`), and name them
 
 | Part | Values |
 |---|---|
-| `op` | `gemm` for `GemmTile64x64`, `GemmTile64x64Bounded` (BSMF) and `GemmMfwTile64x64`, `GemmMfwTile64x64Bounded` (MF weights without blocks); `gemv` for `GemvWarps`, `GemvWarpsUnbounded`, `GemvCtaMf16a`. |
+| `op` | `gemm` for `GemmTile` (BSMF) and `GemmMfwTile64x64`, `GemmMfwTile64x64Bounded` (MF weights without blocks); `gemv` for `GemvWarps`, `GemvWarpsUnbounded`, `GemvCtaMf16a`. |
 | `weights` | `bsmf<W>b<B>`: width W (4, 6, 8) and block B (8, 16, 32); `bsmf<W>b<B>q` for the weights of profile Q (tile kernels only). `mf<W>`: MF weights without blocks of width W (4, 6, 8, 16); `mf<W>q` for profile Q (tile kernels only). |
 | `acts` | `mf8a` or `mf16a`: the activation format. |
-| `shape` | GEMM: `tile64x64`. GEMV: `t<tokens>_r<rows per warp>`; for `GemvCtaMf16a`: `t<tokens>_cta<threads>`. |
+| `shape` | GEMM of MF weights: `tile64x64`. BSMF GEMM: `tile<rows>x<tokens>_acc64` or `_acc96` (the CTA tile and the accumulator words). GEMV: `t<tokens>_r<rows per warp>`; for `GemvCtaMf16a`: `t<tokens>_cta<threads>`. |
 | `output` | `mf16`, or `mf16a` for the MF16-A output. |
 
 Examples of the form: `gemv_bsmf4b16_x_mf8a_t5_r2_out_mf16`,
@@ -131,14 +131,22 @@ Examples of the form: `gemv_bsmf4b16_x_mf8a_t5_r2_out_mf16`,
 `--filter 'bsmf4b16_x_mf8a'`, `--filter '_t[1-4]_'`, `--filter 'tile64x64'`,
 `--filter '^gemm_mf[0-9]'` (the MF weights without blocks).
 
-The template arguments of the kernels (`common.Kernel`): `GemmTile64x64*` has
-`<width, block, MF16-A output, activation bits, profile Q>`, `GemmMfwTile64x64*`
-`<width, MF16-A output, activation bits, profile Q>`, `Gemv*` `<width, block,
-tokens, rows per warp, activation bits>`. The MF weights have no block (the
-tools take 32, the chunk) and no GEMV kernel.
+The template arguments of the kernels (`common.Kernel`): `GemmTile` has
+`<width, block, activation bits, profile Q, three-word accumulators, MF16-A
+output>`, `GemmMfwTile64x64*` `<width, MF16-A output, activation bits, profile
+Q>`, `Gemv*` `<width, block, tokens, rows per warp, activation bits>`. The MF
+weights have no block (the tools take 32, the chunk) and no GEMV kernel.
 
-Threads per CTA: 256 for the GEMM tile, 128 for `GemvWarps` and
-`GemvWarpsUnbounded`, `32 / rows_per_warp * 32` for `GemvCtaMf16a`.
+Threads per CTA: 128 for `GemmTile`, `GemvWarps` and `GemvWarpsUnbounded`, 256
+for the tile of the MF weights, `32 / rows_per_warp * 32` for `GemvCtaMf16a`.
+
+`GemmTile` is the BSMF GEMM in one kernel (128 threads, launch bounds for four
+CTAs per SM): a CTA computes 64 weight rows x 32 tokens (32 rows with two weight
+planes: MF8 and MF6 of profile Q), and 16 tokens with the three-word
+accumulators that rows beyond the bound of `GemmConfig::kMaxCols64` need. It
+reads the packed activation codes and rounds the outputs in the CTA, from the
+sums in shared memory, so that no sums leave it. Its name is
+`gemm_<weights>_x_<acts>_tile<rows>x<tokens>_acc64_out_<output>` (or `acc96`).
 
 ### Files the tools write
 
@@ -509,7 +517,7 @@ among the spill spots (the near-limit spots when there is no spill). Functions
 with their own advice: `LoadWeights`, `LoadActivations`, `AccumulatePart`,
 `ComputeChunk`, `FindScaleBytes`, `RoundAndStore`, `StoreStaticOutputs`,
 `Load`, `ProcessToken`, `LoadChunk`, `ReduceOverLanes`, `GemvSums`, `Fold`,
-`AddProductShifted`, `DotWords`, `Dp4a`, `Dot`. Any other function gets a
+`AddProduct`, `StageTile`, `DotWords`, `Dp4a`, `Dot`. Any other function gets a
 general advice: process one plane or one part at a time and stage in shared
 memory in the order the next instruction reads it. The table is `plr.ADVICE`;
 add an entry there for a new function.

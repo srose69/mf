@@ -14,10 +14,11 @@
 //
 // The formats are the policies of the body. A `Config` has the planes and the
 // shape of the K tile (TileShape), `Act` (ActFormat: the accumulator and the
-// fold of an activation block), `PassPolicy` (Pass: the dp4a form of a pass),
-// `Format` (the weighting of the weights) and the flags kMuFolded and kWide. A
-// `Shared` is an OperandStage and WeightScale(row, block): the weight T of a
-// block of 32 / kBlocksPerChunk elements, 1 for weights without blocks.
+// fold of an activation block), `kGroup` (the planes of the activations that
+// one sum holds, act.cuh) and `kNarrow` (the weighting by T is a 16-bit
+// multiply). A `Shared` is an OperandStage and WeightScale(row, block): the
+// weight T of a block of 32 / kBlocksPerChunk elements, 1 for weights without
+// blocks.
 #ifndef MF_KERNELS_CUDA_DP4A_OPERANDS_CUH_
 #define MF_KERNELS_CUDA_DP4A_OPERANDS_CUH_
 
@@ -37,18 +38,22 @@ namespace mf::cuda::kernels {
 // weights without blocks).
 template <int kWeightPlanes, int kActPlanes, int kBlock>
 struct TileShape {
-  // Two weight planes or three activation planes: half the K tile, and the
-  // blocks of 32 in parts of 16 elements (of 8 with five planes in all), so
-  // that the operands fit the registers.
-  static constexpr bool kSplit = kWeightPlanes + kActPlanes > 3;
+  // Two weight planes or three activation planes: half the K tile (the shared
+  // memory of the planes and of T), and the blocks of 32 in parts of 16
+  // elements (of 8 with five planes in all), so that the operands fit the
+  // registers. One weight plane of blocks of 32 keeps the whole tile with three
+  // activation planes (48.6 KB) and takes one part of 32.
+  static constexpr bool kSplit = kWeightPlanes + kActPlanes >
+                                 (kWeightPlanes == 1 && kBlock == 32 ? 4 : 3);
   static constexpr int kTileK = kSplit ? kTileKFull / 2 : kTileKFull;
   static constexpr int kChunks = kTileK / 32;
   static constexpr int kPad = kTileK + 16;
   static constexpr int kBlocks = kTileK / kBlock;
   static constexpr int kBlocksPerChunk = 32 / kBlock;
   static constexpr int kWords = kBlock / 4;
-  static constexpr int kParts =
-      kSplit && kBlock == 32 ? (kWeightPlanes + kActPlanes > 4 ? 4 : 2) : 1;
+  static constexpr int kParts = kSplit && kBlock == 32 && kWeightPlanes > 1
+                                    ? (kWeightPlanes + kActPlanes > 4 ? 4 : 2)
+                                    : 1;
   static constexpr int kWordsPart = kWords / kParts;
 };
 
@@ -136,25 +141,20 @@ MF_DEVICE void LoadActivations(const Args& args, Shared& sm,
   }
 }
 
-// Adds the dot products of part `part` of block `block` of the K tile to the
-// weighted sums `s` of the thread, for the planes of pass `pass`. T d is
-// linear in d, so the parts of a block are weighted one after the other.
+// Adds the dot products of part `part` of block `block` of the K tile with the
+// plane `plane` of the activations to the weighted sums `s` of the thread, each
+// T d 2^shift. T d is linear in d, so the parts of a block are weighted one
+// after the other.
 template <class Config, class Shared>
-MF_DEVICE void AccumulatePart(const Shared& sm, int pass, int block, int part,
-                              const ThreadPos& pos,
-                              const int (&mu)[kThreadCols],
+MF_DEVICE void AccumulatePart(const Shared& sm, int plane, int block, int part,
+                              int shift, const ThreadPos& pos,
                               int (&s)[kThreadRows][kThreadCols]) {
-  using P = typename Config::PassPolicy;
   constexpr int kWords = Config::kWordsPart;
   const int e = block * Config::kBlock + 4 * kWords * part;
-  typename P::template Operand<kWords> x[kThreadCols];
+  uint32_t x[kThreadCols][kWords];
   MF_UNROLL
   for (int j = 0; j < kThreadCols; ++j) {
-    MF_UNROLL
-    for (int k = 0; k < P::kPlanes; ++k) {
-      LoadSharedWords<kWords>(&sm.acts[P::First(pass) + k][pos.tx + 16 * j][e],
-                              x[j].planes[k]);
-    }
+    LoadSharedWords<kWords>(&sm.acts[plane][pos.tx + 16 * j][e], x[j]);
   }
   MF_UNROLL
   for (int i = 0; i < kThreadRows; ++i) {
@@ -166,16 +166,14 @@ MF_DEVICE void AccumulatePart(const Shared& sm, int pass, int block, int part,
     const int ta = sm.WeightScale(pos.ty + 16 * i, block);
     MF_UNROLL
     for (int j = 0; j < kThreadCols; ++j) {
-      const int tj = Config::kMuFolded ? ta * mu[j] : ta;
-      s[i][j] =
-          P::template Dot<typename Config::Format, Config::kPlaneShift,
-                          Config::kWeightPlanes, kWords>(s[i][j], w, x[j], tj);
+      s[i][j] = Weigh<Config::kNarrow>(
+          s[i][j], PlanesDot<Config::kPlaneShift>(w, x[j]), ta, shift);
     }
   }
 }
 
 // Calls `body(part)` for the parts 0 .. count - 1 of a block, as straight-line
-// code or as a loop (see TileTuning::UnrollParts).
+// code or as a loop (see MfwTuning::UnrollParts).
 template <bool kUnroll, class Body>
 MF_DEVICE void ForEachPart(int count, Body body) {
   if constexpr (kUnroll) {
@@ -187,36 +185,37 @@ MF_DEVICE void ForEachPart(int count, Body body) {
   }
 }
 
-// Adds the K chunk `chunk` of the tile to the accumulators. One pass per
-// group of activation planes that is weighted apart: its sums are folded into
-// the accumulator when it is complete (the sum is linear in the planes, so
-// the result is the same integer however they are grouped).
+// Adds the K chunk `chunk` of the tile to the accumulators. One pass per plane
+// of the activations: its dot products are weighted into the sums of the
+// group of planes it belongs to, and the group is folded into the accumulator
+// when it is complete (the sum is linear in the planes, so the result is the
+// same integer however they are grouped).
 template <class Config, class Shared>
 MF_DEVICE void ComputeChunk(
     const Shared& sm, int chunk, const ThreadPos& pos,
     typename Config::Accumulator (&acc)[kThreadRows][kThreadCols]) {
-  int mu[kThreadCols];
+  constexpr int kPlanes = Config::Act::kPlanes;
+  int s[kThreadRows][kThreadCols] = {};
   MF_UNROLL
-  for (int j = 0; j < kThreadCols; ++j) {
-    mu[j] = 8 + (sm.act_scales[pos.tx + kThreadsX * j][chunk] & 7);
-  }
-  MF_UNROLL
-  for (int pass = 0; pass < Config::Act::kPasses; ++pass) {
-    int s[kThreadRows][kThreadCols] = {};
+  for (int plane = 0; plane < kPlanes; ++plane) {
+    const int first = GroupFirst(plane, Config::kGroup);
     MF_NO_UNROLL
     for (int jb = 0; jb < Config::kBlocksPerChunk; ++jb) {
       ForEachPart<Config::kUnrollParts>(Config::kParts, [&](int part) {
-        AccumulatePart<Config>(sm, pass, chunk * Config::kBlocksPerChunk + jb,
-                               part, pos, mu, s);
+        AccumulatePart<Config>(sm, plane, chunk * Config::kBlocksPerChunk + jb,
+                               part, kPlaneBits * (plane - first), pos, s);
       });
     }
-    MF_UNROLL
-    for (int j = 0; j < kThreadCols; ++j) {
-      const uint32_t scale_byte = sm.act_scales[pos.tx + kThreadsX * j][chunk];
+    if (GroupEnds(plane, Config::kGroup, kPlanes)) {
       MF_UNROLL
-      for (int i = 0; i < kThreadRows; ++i) {
-        Config::Act::template Fold<Config::kWide, Config::kMuFolded>(
-            acc[i][j], s[i][j], scale_byte, pass);
+      for (int j = 0; j < kThreadCols; ++j) {
+        const uint32_t scale_byte =
+            sm.act_scales[pos.tx + kThreadsX * j][chunk];
+        MF_UNROLL
+        for (int i = 0; i < kThreadRows; ++i) {
+          Config::Act::Fold(acc[i][j], s[i][j], scale_byte, kPlaneBits * first);
+          s[i][j] = 0;
+        }
       }
     }
   }

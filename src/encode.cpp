@@ -133,6 +133,7 @@ double SampleError(const std::vector<double>& sample, size_t rows, size_t cols,
 // kernels take.
 bool StepsFit(const std::vector<uint8_t>& steps, int width) {
   int sum = 0;
+  // cppcheck-suppress useStlAlgorithm
   for (const uint8_t s : steps) sum += s;
   return kR(width) * sum - steps.back() <= MaxElement(width);
 }
@@ -528,7 +529,7 @@ std::vector<uint8_t> EncodeMf16aKx(const double* x, size_t rows, size_t cols,
       for (size_t k = 0; k < 32; ++k) {
         const int sh = p[k].e + 13 - kx - Eb;
         const uint64_t a = uint64_t(std::llabs(p[k].mant));
-        u128 m =
+        const u128 m =
             sh >= 0 ? u128(a) << sh : (-sh >= 64 ? u128(0) : u128(a >> -sh));
         num[k] = p[k].mant < 0 ? -i128(m) : i128(m);
         c = std::max(c, Mf16aNeed(m, Eb + 3));

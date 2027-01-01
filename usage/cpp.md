@@ -20,7 +20,9 @@ classes, [build.md](build.md) for the build and `find_package(mf)`,
 | `mf/out.hpp` | `Output`, `Out`, `Mf16Scales`, `MfwScales`, `Mf16aEncode` | no |
 | `mf/encode.hpp` | `EncodeBsmf`, `EncodeMf8a`, `EncodeMf16a`, `DecodeActs`, `AutoKx` | yes (`AutoKx` no) |
 | `mf/gemm.hpp` | the products (`GemmMf16a`, ..., `GemmMfw`), results, `Weights<W>`, `Acts<A>`, `SuggestKo` | yes for the products |
+| `mf/ops.hpp` | `Add`, `Mul`, `Apply`, `RmsNorm`, `Function` and status flags for MF-A operations on the host | yes |
 | `mf/cuda.hpp`, `mf/cuda/*.hpp` | the CUDA path ([cuda.md](cuda.md)) | yes |
+| `mf/cuda/core.hpp` | `DeviceCoreTensor`, `GemmCore`, `GemmCoreMf16a` for C++ callers of the CUDA core | yes |
 | `mf/mf.h` | the C interface ([c-api.md](c-api.md)) | yes |
 | `mf/core/*.hpp`, `mf/core/*.cuh` | the core MF library, namespace `mf::core` (see below) | no |
 
@@ -31,6 +33,8 @@ does) to get the format tags `Bsmf4B16` and so on.
 
 - C++17 for every public header. The compiler must provide 128-bit integers
   (GCC, Clang, Intel icpx); the headers fail with an `#error` otherwise.
+  MSVC `cl.exe` lacks `__int128`. On Windows, use a GCC or Clang toolchain
+  whose target defines `__SIZEOF_INT128__`, for example GCC under WSL.
 - libmf itself is built with C++23 by default (`MF_CXX_STANDARD`); the headers
   need no more than C++17. The tests and benchmarks use C++23.
 - The include path needs `include/` of the source tree or of the install, and
@@ -52,21 +56,41 @@ target_link_libraries(app PRIVATE mf::mf)        # static libmf.a
 
 | Target | Content |
 |---|---|
-| `mf::mf` | static library `libmf.a`: BSMF, MF8-A and MF16-A, the encoders, the CPU kernels, the C interface, and the CUDA path when built |
+| `mf::mf` | static library `libmf.a`: BSMF and MFW weights, MF8-A and MF16-A, the encoders, the CPU kernels, the C interface, and the CUDA path when built |
 | `mf::shared` | the same as the shared library `libmf.so` |
 | `mf::core` | the header-only core library `mf/core` (an interface target, no library) |
 
-`mf::mf` and `mf::shared` require C++17, add the include directories, link
-OpenMP when the library was built with it, and link the CUDA runtime when it
-was built with CUDA. `find_package(mf)` finds those dependencies again, so
-OpenMP and, for a CUDA build, the CUDA toolkit must be findable by the project;
-the project must enable `CXX`. The package version check accepts the same major
+The C++ headers require C++17; the targets add the include directories.
+`mf::mf` propagates OpenMP and the CUDA runtime when built with them, and
+requires `CXX` in the consuming project. `find_package(mf)` loads the static
+target by default in a C++ project and finds those dependencies again.
+With `find_package(mf REQUIRED COMPONENTS shared)`, `mf::shared` needs neither
+dependency discovery nor `CXX` for a C API caller; its runtime dependencies
+still need to be installed. C++ CUDA callers also need the CUDA runtime headers.
+Use `COMPONENTS core` for the header-only target without dependency discovery.
+The package version check accepts the same major
 version. With `add_subdirectory` or `FetchContent` the same three targets exist
 and the tests, benchmarks and install rules are off.
 
-When the library is built with exactly one weight format or one activation
+When the library is built with exactly one BSMF weight format or one activation
 format, the targets define `MF_WEIGHTS` or `MF_ACTS` for the consumer (see
 [One format at compile time](#one-format-at-compile-time)).
+
+### Format availability
+
+| Interface | CMake `MF_WEIGHTS` | CMake `MF_ACTS` | Consumer macros |
+|---|---|---|---|
+| BSMF products (`BsmfView`, `DeviceWeights`) | selects width/block pairs; `none` removes all BSMF kernels | selects MF8-A / MF16-A input kernels | `MF_WEIGHTS` and `MF_ACTS` restrict untyped dispatch; explicitly typed products check that the pair was built |
+| MFW products (`MfwView`, `DeviceMfw`) | no restriction: widths 4, 6, 8, 16 and both profiles are always built | selects MF8-A / MF16-A input kernels | `MF_ACTS` restricts dispatch; `MF_WEIGHTS` does not apply |
+| Header-only `mf::core` | no restriction | no restriction | neither macro applies; `mf::core` propagates neither |
+
+CUDA products additionally require `MF_CUDA` to have built the CUDA path.
+The options select product kernels, not which tensor formats can be encoded
+or parsed. A missing input kernel raises `NotBuiltError` in untyped C++ calls
+and `MF_ERROR_NOT_BUILT` in the C interface; a typed BSMF product fails its
+`static_assert` instead. Thus `MF_WEIGHTS=none` is an MFW-only product build,
+not a build without weights, and an absent BSMF pair does not disable MFW of
+the same width.
 
 ## Encoders
 
@@ -98,6 +122,10 @@ have overloads with a trailing `int kx`.
 | `layout` | `Layout::kLane` | `kLane` is read by the CUDA kernels, `kDword` by the AVX2 CPU kernels |
 | `profile` | `Profile::kU` | `kU`: the fixed lattice; `kQ` without `steps`: the encoder fits the steps to the weights |
 | `steps` | `nullptr` | a table of steps for profile Q, one byte per range (4, 8 or 16 for width 4, 6, 8); a non-null table selects profile Q whatever `profile` says |
+
+For CPU inference, set `options.layout = mf::Layout::kDword` when encoding
+the weights. The default `kLane` uses the scalar reference path on the CPU,
+including on CPUs with AVX2. Use `Relayout` once for existing `kLane` bytes.
 
 Activations: without `kx` the exponent is the smallest that puts the smallest
 nonzero block at scale byte 0 (`AutoKx` is that rule for a given smallest block
@@ -161,10 +189,14 @@ The kernels use OpenMP; `OMP_NUM_THREADS` sets the thread count.
 
 ### Results
 
-`Mf16aResult(M, N, ko)` holds `codes` (`N` rows of `Mf16aYstride(M)` `uint16_t`)
+`Mf16aResult(M, N, ko)` takes **`M` features first, then `N` rows**.
+For a shape expressed as `rows × cols`, use
+`Mf16aResult::ForShape(rows, cols, ko)`. The result holds `codes`
+(`N` rows of `Mf16aYstride(M)` `uint16_t`)
 and `scales` (`N` rows of `Mf16aSstride(M)` bytes, one per block of 32
 features). `Value(n, m)` is one output; `Decode()` returns all `N x M` outputs as
-floats, token-major, exact. The padding of a row is zero.
+floats, token-major, exact. The padding of a row is zero. `MakeOut()` gives
+the buffers and strides for elementwise operations and norms.
 
 `Mf16Result(M, N, ko)` holds `M x N` `codes` (index `m * N + n`); `Value` and
 `Decode()` likewise.
@@ -248,14 +280,15 @@ rounded once into MF16-A or MF16.
 | `MfwLattice`, `MakeMfwLattice(w, steps)` | the lattice of a width and a step table: the lattice integer of every code, `Top()` |
 | `MaxMfwElement(w)` | the largest lattice integer that the kernels take: 127, 1440, 1440, 131 071 for the widths 4, 6, 8, 16 |
 | `GemmMfw(w, x, out)` | the product of the weights and an `ActView`; the AVX2 kernel for weights in `Layout::kDword`, `cols % 32 == 0`, the scalar `GemmMfwReference` otherwise |
+| `GemmMf16a(w, x, ko)` | the product as an `Mf16aResult`, with `w` an `MfwView` and `x` an `ActView` |
 | `SuggestKo(w, x, Output)` | an output exponent under which no output can saturate; the largest weight in the bound is the top node of the lattice |
 | `MfwScales(exponent, act_exponent, ko)` | the exponent `E` of the exact sums of the product, `exponent + act_exponent + 8 - ko`; `Out::mt` is 1 |
 
-`GemmMfw` writes into an `Out` ([above](#out-the-low-level-destination)) that
-the caller sets up: the codes, the scale bytes and the strides of an
-`Mf16aResult` (`MakeOut`), then `mt = 1` and `E = MfwScales(...)`. The sum is
-exact in 128-bit integers, the result is the same bits at any thread count and
-equals `GemmMfwReference`. Errors: `std::invalid_argument` if the operands
+`GemmMf16a` fills the output scaling for MFW weights and calls `GemmMfw`.
+To provide your own buffers, pass an `Out` with `mt = 1` and
+`E = MfwScales(...)` to `GemmMfw`. The sum is exact in 128-bit integers and
+the result equals `GemmMfwReference` at any thread count. Errors:
+`std::invalid_argument` if the operands
 differ in `cols`; `NotBuiltError` if the build does not contain the activation
 format. The CUDA product is `mf::cuda::Gemm(DeviceMfw, ...)`
 ([cuda.md](cuda.md)).
@@ -289,11 +322,7 @@ int main() {
   mf::ActView x = mf::ParseAct(x_bytes.data(), x_bytes.size());
 
   const int ko = mf::SuggestKo(w, x, mf::Output::kMf16a);
-  mf::Mf16aResult y(M, N, ko);
-  mf::Out out = y.MakeOut(1.0f, x.Exponent());
-  out.mt = 1;  // MFW has no tensor scale t: the significand is 1
-  out.E = mf::MfwScales(w.exponent, x.Exponent(), ko);
-  mf::GemmMfw(w, x, out);
+  mf::Mf16aResult y = mf::GemmMf16a(w, x, ko);
   std::vector<float> values = y.Decode();  // N x M, token-major
   std::printf("ko = %d, Y[0][0] = %g\n", ko, values[0]);
 }
@@ -303,9 +332,10 @@ int main() {
 
 `Weights<W>` and `Acts<A>` hold a parsed view whose format is checked when the
 object is made; `W` is a tag such as `Bsmf4B16` and `A` is `Mf8a` or `Mf16a`.
-The constructors take the bytes (a pointer and a size, or a vector) and throw
-`std::invalid_argument` if the tensor is of another format. The bytes must
-outlive the object.
+The constructors take a pointer and size or a vector lvalue. They throw
+`std::invalid_argument` for a format mismatch. Keep the storage and its
+address valid for the lifetime of the wrapper. The vector overloads reject
+rvalues, including a temporary returned by an encoder.
 
 ```cpp
 mf::Weights<mf::Bsmf4B16> w(w_bytes);
@@ -323,10 +353,21 @@ tag `Bsmf<W, B>` exists for every width and block; the aliases are `Bsmf4B8`,
 
 A program that uses a single weight format and a single activation format can
 name them: `-DMF_WEIGHTS=Bsmf4B16 -DMF_ACTS=Mf16a`. Then `mf::WeightsT` and
-`mf::ActsT` are those types, and the untyped calls (`Gemm(BsmfView, ActView,
-...)`) go straight to that one kernel and no other is linked. A tensor of
-another format throws `NotBuiltError`. The CMake targets define these macros
-themselves when libmf was built with one format.
+`mf::ActsT` are format tags that can be used as `Weights<WeightsT>` and
+`Acts<ActsT>`. The untyped `Gemm(BsmfView, ActView, ...)` dispatches to the
+selected pair for supported BSMF blocks. A tensor of another supported BSMF
+format throws `NotBuiltError`. For a minimal static executable, build libmf
+with the same format selection, or enable linker garbage collection (for
+example, `-Wl,--gc-sections` on Linux) when linking a full archive and calling
+only the specialized C++ path. The CMake targets define the format macros
+when libmf was built with one format.
+
+These `-D` values are compiler macros naming C++ types. The CMake cache options
+of the same names take `bsmf4_b16` and `mf16a` instead (or lists, `all`, and
+`none` for BSMF); they are not compiler flags. In a pip source build, use
+`CMAKE_ARGS="-DMF_WEIGHTS=bsmf4_b16 -DMF_ACTS=mf16a"`. libmf and the Python
+bindings dispatch over the built formats; the consumer macros are not injected
+into the library. The BSMF choice has no effect on MFW or `mf::core`.
 
 `mf::kBuiltWeights`, `mf::kBuiltMf8a`, `mf::kBuiltMf16a`, `mf::Built(w, b)` and
 `mf::BuiltActs(width)` tell which formats a build has, and `MF_BUILT_INTEL` and
@@ -351,22 +392,55 @@ pointers and only the outputs are written, so calls on separate outputs may run
 at the same time. A view must not be used after its bytes are gone. The kernels
 and the BSMF decoder use OpenMP internally.
 
+## Functions of a layer
+
+`mf/ops.hpp` provides these functions in namespace `mf`. They read MF8-A or
+MF16-A `ActView`s on the host and write MF16-A to the caller's `Out` buffers.
+SiLU and SwiGLU use the AVX2 kernel when available.
+
+```cpp
+unsigned Apply(Function f, const ActView& x, int ko,
+               const Out& out, int* scale = nullptr);
+unsigned Apply(Function f, const ActView& x, const ActView& x2, int ko,
+               const Out& out, int* scale = nullptr);
+unsigned RmsNorm(const ActView& x, const ActView& gain, uint32_t eps_mantissa,
+                 int eps_exponent, int ko, const Out& out, int* scale = nullptr);
+```
+
+| `Function` values | Operands |
+|---|---|
+| `kSigmoid`, `kTanh`, `kGelu` (tanh form), `kExp2`, `kExp`, `kLog2`, `kSqrt`, `kRsqrt`, `kSilu`, `kSoftmax` (along each row) | `x` |
+| `kPow`, `kDivide`, `kSwiGlu` | `x`, `x2`, with equal shapes. `kSwiGlu` computes `silu(x) * x2` |
+
+`RmsNorm` takes a single row of gains with the same features as `x` and a
+positive epsilon `eps_mantissa * 2^eps_exponent`. `ko` is the output exponent.
+Use `mf::kAutoOutputScale` to choose it. A non-null `scale` receives the
+exponent used, including when it is fixed. The return value is a bitmask of
+`mf::kFlagInvalid` and `mf::kFlagOverflow` for `Apply`. `RmsNorm` returns zero.
+For example, given an `ActView x`:
+
+```cpp
+auto y = mf::Mf16aResult::ForShape(x.rows, x.cols, 0);
+unsigned flags = mf::Apply(mf::Function::kGelu, x, mf::kAutoOutputScale,
+                           y.MakeOut(), &y.ko);
+```
+
+The corresponding CUDA functions are `mf::cuda::Apply`, `SwiGlu`, `Silu`
+and `RmsNorm` ([cuda.md](cuda.md#mf-a-tensors-in-device-memory)).
+
 ## MF-A operations on the host
 
-The operations on MF-A tensors (elementwise addition and multiplication, exact,
-rounded once into MF16-A) are available on the host through the C interface
-(`mf_add`, `mf_mul`, [c-api.md](c-api.md)) and as the scalar functions
-`mf::reference::Add` and `mf::reference::Mul` in `kernels/reference/ops.hpp`.
-That header is part of the source tree, not of the install; add the root of the
-repository to the include path and link `mf::mf`.
+Include `mf/ops.hpp` and link libmf for `mf::Add` and `mf::Mul`. These are
+the same exact scalar operations used by `mf_add` and `mf_mul` on the CPU
+([c-api.md](c-api.md)).
 
 ```cpp
 #include <cstdio>
 #include <vector>
 
-#include "kernels/reference/ops.hpp"
 #include "mf/encode.hpp"
 #include "mf/gemm.hpp"
+#include "mf/ops.hpp"
 
 int main() {
   constexpr size_t R = 2, C = 64;  // rows x cols, cols % 32 == 0
@@ -381,8 +455,8 @@ int main() {
   mf::ActView vb = mf::ParseAct(bb.data(), bb.size());
 
   const int ko = 0;
-  mf::Mf16aResult sum(C, R, ko);  // M = C features per row, N = R rows
-  mf::reference::Add(va, vb, ko, sum.MakeOut(1.0f, 0));
+  auto sum = mf::Mf16aResult::ForShape(R, C, ko);
+  mf::Add(va, vb, ko, sum.MakeOut());
   std::vector<float> s = sum.Decode();
   std::printf("%g + %g = %g\n", a[5], b[5], s[5]);
 }
@@ -390,7 +464,8 @@ int main() {
 
 `Add(a, b, ko, out)` and `Mul(a, b, ko, out)` take two `ActView`s of the same
 shape (MF8-A or MF16-A in any pair) and write MF16-A with the output scale
-2^ko into `out`. They throw `std::invalid_argument` for operands of different
+2^ko into `out`. Pass a fixed `ko` in −32768 through 32767.
+They throw `std::invalid_argument` for operands of different
 shapes and, for `Add`, when the exponents `kx - h` of the operands differ by
 more than 64 (`h` is 5 for MF8-A and 16 for MF16-A). The sum and the product are
 exact; the single rounding is the one of the MF16-A output of a product, so the
@@ -406,10 +481,18 @@ quantizers, conversion between formats and floating-point types, and exact GEMV
 and GEMM (`D = Q(alpha * A * B^T + beta * C)`) on the CPU (`mf/core/gemm.hpp`)
 and on CUDA (`mf/core/gemm.cuh`). Include `mf/core/mf.hpp`, `quant.hpp`,
 `gemv.hpp` and `gemm.hpp` and link `mf::core`; no libmf is needed. It uses
-OpenMP and AVX2 when the compiler enables them. The CUDA part keeps scratch
-buffers per host thread, grown on demand and not freed, tied to the device that
-was current when they were made: use one device per host thread. It is
-independent of BSMF and of the MF-A formats of the sections above.
+OpenMP and AVX2 when the compiler enables them. The core formats are independent
+of BSMF and MF-A. Each host thread caches CUDA scratch by device and stream ID,
+so it can submit work to several GPUs or streams. Upload each `DeviceTensor`
+on the device where it will be used. A launch with operands from a different
+device throws `std::invalid_argument` before enqueuing a kernel.
+
+`mf::core::cuda::TrimScratch()` releases the calling thread's cached scratch
+on the current device, including entries for destroyed streams. CUDA may wait
+for pending work when releasing the buffers. Thread exit also releases that
+thread's cache, preserving the current device. Keep input tensors and output
+buffers alive until their stream finishes. Calls that acquire scratch reject
+CUDA graph capture.
 
 The library wraps the CUDA product for callers that do not compile CUDA
 (`mf/cuda/core.hpp`, needs libmf): `mf::cuda::DeviceCoreTensor` copies a

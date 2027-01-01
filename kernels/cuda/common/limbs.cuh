@@ -113,6 +113,8 @@ MF_DEVICE U128 Multiply32(const U128& a, uint32_t m) {
 // Returns the magnitude and the sign of a signed sum (|acc| < 2^95).
 MF_DEVICE SignedProduct AbsOf(const Acc96& acc) {
   const bool negative = static_cast<int32_t>(acc.w2) < 0;
+  // Negated in place by the asm.
+  // NOLINTNEXTLINE(misc-const-correctness)
   uint32_t r0 = acc.w0, r1 = acc.w1, r2 = acc.w2;
   if (negative) {
     asm("sub.cc.u32 %0, 0, %0; subc.cc.u32 %1, 0, %1; subc.u32 %2, 0, %2;"
@@ -128,18 +130,69 @@ MF_DEVICE SignedProduct ScaleByRow(const Acc96& acc, uint32_t q) {
   return p;
 }
 
+// The scale of an output row: q |mt| (below 2^45) in two words, and the sign of
+// mt. q is constant on a row of weights and mt for a launch, so the product is
+// formed once per row and not once per output.
+struct RowTensor {
+  uint32_t lo, hi;
+  bool negative;
+};
+
+// Returns q mt for the row scale q and the significand mt = (mt_negative ? -1
+// : 1) mt_abs of the tensor scale.
+MF_DEVICE RowTensor MakeRowTensor(uint32_t q, uint32_t mt_abs,
+                                  bool mt_negative) {
+  return RowTensor{q * mt_abs, __umulhi(q, mt_abs), mt_negative};
+}
+
+// Returns the product of the three words `a` and the two words (`p0`, `p1`),
+// below 2^128: two rows of the schoolbook product, a p0 and a p1 one word
+// higher, each a chain of mad.lo / madc.hi with the carry in the condition
+// code. The words of the second row that lie above bit 127 are zero.
+MF_DEVICE U128 Multiply3x2(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t p0,
+                           uint32_t p1) {
+  uint32_t r0, r1, r2, r3;
+  asm("{\n\t.reg .u32 c1, c2, c3, d0, d1, d2;\n\t"
+      "mul.lo.u32 %0, %4, %7;\n\t"
+      "mul.hi.u32 c1, %4, %7;\n\t"
+      "mad.lo.cc.u32 c1, %5, %7, c1;\n\t"
+      "madc.hi.u32 c2, %5, %7, 0;\n\t"
+      "mad.lo.cc.u32 c2, %6, %7, c2;\n\t"
+      "madc.hi.u32 c3, %6, %7, 0;\n\t"
+      "mul.lo.u32 d0, %4, %8;\n\t"
+      "mul.hi.u32 d1, %4, %8;\n\t"
+      "mad.lo.cc.u32 d1, %5, %8, d1;\n\t"
+      "madc.hi.u32 d2, %5, %8, 0;\n\t"
+      "mad.lo.cc.u32 d2, %6, %8, d2;\n\t"
+      "add.cc.u32 %1, c1, d0;\n\t"
+      "addc.cc.u32 %2, c2, d1;\n\t"
+      "addc.u32 %3, c3, d2;\n\t}"
+      : "=r"(r0), "=r"(r1), "=r"(r2), "=r"(r3)
+      : "r"(a0), "r"(a1), "r"(a2), "r"(p0), "r"(p1));
+  return U128{r0, r1, r2, r3};
+}
+
+// Returns acc q mt for the scale `scale` of the row: the product of the
+// magnitude of the sum with the two words of q |mt|.
+MF_DEVICE SignedProduct ScaleByRowTensor(const Acc96& acc,
+                                         const RowTensor& scale) {
+  const SignedProduct a = AbsOf(acc);
+  return SignedProduct{Multiply3x2(a.magnitude.w0, a.magnitude.w1,
+                                   a.magnitude.w2, scale.lo, scale.hi),
+                       a.negative != scale.negative};
+}
+
 // Returns acc q mt for the significand mt = (mt_negative ? -1 : 1) mt_abs of
 // the tensor scale.
 MF_DEVICE SignedProduct ScaleByRowAndTensor(const Acc96& acc, uint32_t q,
                                             uint32_t mt_abs, bool mt_negative) {
-  SignedProduct p = ScaleByRow(acc, q);
-  p.magnitude = Multiply32(p.magnitude, mt_abs);
-  p.negative = p.negative != mt_negative;
-  return p;
+  return ScaleByRowTensor(acc, MakeRowTensor(q, mt_abs, mt_negative));
 }
 
 // Returns the two's complement value of a signed magnitude.
 MF_DEVICE ExactValue ToExactValue(const SignedProduct& p) {
+  // Negated in place by the asm.
+  // NOLINTNEXTLINE(misc-const-correctness)
   uint32_t r0 = p.magnitude.w0, r1 = p.magnitude.w1, r2 = p.magnitude.w2,
            r3 = p.magnitude.w3;
   if (p.negative) {

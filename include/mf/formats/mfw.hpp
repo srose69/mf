@@ -200,10 +200,10 @@ struct MfwView {
 // are the steps D of profile Q (H entries), ignored for profile U.
 inline void WriteMfwHeader(uint8_t* d, const MfwGeometry& g, int exponent,
                            const int32_t* steps) {
-  std::memcpy(d, "MFWT", 4);
-  d[4] = uint8_t(g.w);
-  d[5] = uint8_t(g.layout);
-  d[6] = uint8_t(g.profile);
+  const uint8_t head[] = {
+      'M', 'F', 'W', 'T', uint8_t(g.w), uint8_t(g.layout), uint8_t(g.profile),
+      0};
+  std::memcpy(d, head, sizeof(head));
   const uint32_t rows = uint32_t(g.rows), cols = uint32_t(g.cols);
   std::memcpy(d + 8, &rows, 4);
   std::memcpy(d + 12, &cols, 4);
@@ -220,9 +220,15 @@ inline void WriteMfwHeader(uint8_t* d, const MfwGeometry& g, int exponent,
   }
 }
 
-// Returns a tensor of zero codes with the header of `g`.
+// Returns a tensor of zero codes with the header of `g`. Throws if the
+// geometry has not reserved room for the header.
 inline std::vector<uint8_t> BlankMfw(const MfwGeometry& g, int exponent,
                                      const int32_t* steps) {
+  const size_t step_bytes =
+      g.profile == Profile::kQ ? size_t(MfwRanges(g.w)) * MfwStepBytes(g.w) : 0;
+  if (g.size < kMfwHeaderFixed + step_bytes) {
+    throw std::invalid_argument("bad MFW geometry");
+  }
   std::vector<uint8_t> d(g.size, 0);
   WriteMfwHeader(d.data(), g, exponent, steps);
   return d;

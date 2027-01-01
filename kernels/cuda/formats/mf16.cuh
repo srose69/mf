@@ -169,13 +169,26 @@ MF_DEVICE uint32_t TensorMantissaAbs(const Args& args) {
   return static_cast<uint32_t>(mt < 0 ? -mt : mt);
 }
 
-// Returns the product acc q mt of an exact sum with the row scale `q` (below
-// 2^21, 0 past the last row) and the tensor significand.
+// Returns the scale q mt of an output row for the row scale `q` (below 2^21, 0
+// past the last row) and the tensor significand: the product of an exact sum
+// with it is formed once per output, the scale once per row.
+MF_DEVICE RowTensor RowTensorOf(const Args& args, uint32_t q) {
+  return MakeRowTensor(q, TensorMantissaAbs(args), args.tensor_mantissa < 0);
+}
+
+// Returns the product acc q mt of an exact sum with the scale of its row.
+template <class Accumulator>
+MF_DEVICE SignedProduct ScaleOutput(const Accumulator& acc,
+                                    const RowTensor& scale) {
+  return ScaleByRowTensor(ToAcc96(acc), scale);
+}
+
+// Returns the product acc q mt of an exact sum with the row scale `q` and the
+// tensor significand.
 template <class Accumulator>
 MF_DEVICE SignedProduct ScaleOutput(const Args& args, const Accumulator& acc,
                                     uint32_t q) {
-  return ScaleByRowAndTensor(ToAcc96(acc), q, TensorMantissaAbs(args),
-                             args.tensor_mantissa < 0);
+  return ScaleOutput(acc, RowTensorOf(args, q));
 }
 
 // Stores the result of the output at `index`: the exact acc Q on request

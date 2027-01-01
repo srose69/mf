@@ -11,6 +11,9 @@
 #include <cmath>
 
 #include "mf/base.hpp"
+// Profile::kQ is declared before the table kQ below, whatever the order of the
+// includes of a caller (the other way round it would be shadowed).
+#include "mf/formats/mf.hpp"
 
 namespace mf {
 

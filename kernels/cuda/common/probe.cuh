@@ -62,9 +62,9 @@ MF_DEVICE void ProbeEnd(const Args& args) {
     atomicAdd(args.probe + threadIdx.x, ProbeShared()[threadIdx.x]);
 }
 #else
-MF_DEVICE void ProbeCountLoad(int) {}
+MF_DEVICE void ProbeCountLoad(int /*unused*/) {}
 MF_DEVICE void ProbeBegin() {}
-MF_DEVICE void ProbeEnd(const Args&) {}
+MF_DEVICE void ProbeEnd(const Args& /*unused*/) {}
 #endif
 
 // Returns the synthetic word `index` of the load at `p`.

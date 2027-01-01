@@ -16,19 +16,20 @@
     out = z.to(torch.bfloat16)
 
 `Acts` (MF8-A, MF16-A) and `Weights` (BSMF) are torch.Tensor subclasses that
-hold the data of the format: the codes and the scale bytes, the bytes of the
-weights. They live on a CPU or a CUDA device and the product runs there, on the
-current stream, with no trip through the host and no float between the layers.
+hold the data of the format. The activation codes and scale bytes live on the
+execution device. Serialized weights stay on the CPU and are uploaded on
+first use. The product runs on the current stream of the execution device.
 A tensor reports a 8-bit or 16-bit integer dtype (it holds the codes of the
 format; torch has no dtype for a new number format), and `.to(dtype)` with a
 floating-point dtype casts its values.
 
 What a tensor of the format supports: F.linear(Acts, Weights), `.to(dtype)` and
-`.to(device)`, detach, clone, views of the leading dimensions, select, slice and
-cat along dim 0, and the native sum and product of two Acts (`x + y`, `x * y`,
-mf.ops). Every other operation raises NotImplementedError: there is no silent
-trip through float (the norm, the activation functions and the softmax are the
-next native operations of mf.ops).
+`.to(device)`, detach, clone, views, select, slice and cat along the leading
+dimensions, and the native functions (mf.ops): `x + y`, `x * y`, `x / y`,
+`x ** y`, torch.sigmoid, tanh, exp, exp2, log2, sqrt, rsqrt, F.silu,
+F.gelu(approximate="tanh"), softmax over the last dimension, and
+mft.swiglu(gate, up), mft.rms_norm(x, gain). Every other operation raises
+NotImplementedError: there is no silent trip through float.
 
 `Linear` is the layer for models: it takes an Acts and returns an Acts, or
 takes a float tensor (a cast in, a cast out, with gradients for the input: the
@@ -37,16 +38,18 @@ weights are fixed, `dX = dY W`).
 The exponent kx of an Acts is that of the tensor (the encoders choose it from
 the data, or take it); the output scale ko of a product is chosen from the
 operands, or given (`Weights.ko`, `Linear.calibrate`). A given ko and kx make
-a layer independent of its batch and of the device, and make the calls
-asynchronous; chosen ones read a result back."""
+a layer independent of its batch and of the device, and avoid scale readback.
+Choosing a scale from the data waits for the stream."""
 import math
 
 import torch
 
 import mf
 from mf import _capi as _c
+from .ops import __all__ as _FUNCTIONS
+from .ops import _epsilon
 
-__all__ = ["Acts", "Weights", "Linear", "convert", "add", "mul"]
+__all__ = ["Acts", "Weights", "Linear", "convert"] + _FUNCTIONS
 
 _DTYPE_CODES = {
     torch.float32: _c.DTYPE_F32,
@@ -217,6 +220,11 @@ class Acts(torch.Tensor):
         kwargs = kwargs or {}
         if func is torch.nn.functional.linear:
             return _functional_linear(*args, **kwargs)
+        if func in (
+            getattr(torch.nn.functional, "rms_norm", None),
+            getattr(torch, "rms_norm", None),
+        ):
+            return _functional_rms_norm(*args, **kwargs)
         return _plain_function(func, args, kwargs)
 
     @classmethod
@@ -235,34 +243,27 @@ class Acts(torch.Tensor):
             aten.reshape.default,
         ):
             return _reshape(x, args[1])
+        if func is aten.select.int:
+            return _select(x, *args[1:])
+        if func is aten.slice.Tensor:
+            return _slice_acts(*args, **kwargs)
+        if func is aten.cat.default:
+            return _cat(*args, **kwargs)
+        if func in _UNARY:
+            return _UNARY[func](x)
         if (
-            func is aten.select.int
-            and args[1] in (0, -len(x.shape))
-            and len(x.shape) == 2
-        ):
-            i = args[2]
-            if not -x.shape[0] <= i < x.shape[0]:
-                raise IndexError("MF-A row index out of range")
-            i %= x.shape[0]
-            return x._replace(
-                x.codes[i : i + 1], x.scales[i : i + 1], (x.shape[1],)
-            )
-        if func is aten.slice.Tensor and args[1] == 0 and len(x.shape) == 2:
-            start, stop, step = _slice(x.shape[0], *args[2:])
-            if step == 1:
-                return x._replace(
-                    x.codes[start:stop],
-                    x.scales[start:stop],
-                    (max(0, stop - start), x.shape[1]),
-                )
-        if func is aten.cat.default and (len(args) < 2 or args[1] == 0):
-            return _cat(args[0])
-        if (
-            func in (aten.add.Tensor, aten.mul.Tensor)
+            func in _BINARY
             and isinstance(args[1], Acts)
             and kwargs.get("alpha", 1) == 1
         ):
-            return (add if func is aten.add.Tensor else mul)(x, args[1])
+            return _BINARY[func](x, args[1])
+        if func is aten.gelu.default and kwargs.get("approximate") == "tanh":
+            return gelu(x)
+        if func in (aten.softmax.int, aten._softmax.default) and args[1] in (
+            -1,
+            len(x.shape) - 1,
+        ):
+            return softmax(x)
         raise NotImplementedError(
             f"{func} on MF-A activations: there is no native operation yet "
             "(use mf.ops, or cast with .to(dtype) explicitly)"
@@ -277,8 +278,45 @@ def _plain_function(func, args, kwargs):
         return func(*args, **kwargs)
 
 
-def _slice(size, start=None, stop=None, step=1):
-    return slice(start, stop, step).indices(size)
+def _axis(dim, ndim):
+    if not -ndim <= dim < ndim:
+        raise IndexError(f"dimension {dim} out of range for {ndim} dimensions")
+    return dim % ndim
+
+
+def _planes(x):
+    leading = x.shape[:-1]
+    return tuple(p.view(*leading, p.shape[-1]) for p in (x.codes, x.scales))
+
+
+def _with_planes(x, codes, scales):
+    shape = codes.shape[:-1] + x.shape[-1:]
+    rows = _rows(shape)
+    return x._replace(
+        codes.reshape(rows, codes.shape[-1]).contiguous(),
+        scales.reshape(rows, scales.shape[-1]).contiguous(),
+        shape,
+    )
+
+
+def _select(x, dim, index):
+    dim = _axis(dim, x.ndim)
+    if dim == x.ndim - 1:
+        raise NotImplementedError(
+            "MF-A selection requires a leading dimension"
+        )
+    return _with_planes(x, *(p.select(dim, index) for p in _planes(x)))
+
+
+def _slice_acts(x, dim=0, start=None, end=None, step=1):
+    dim = _axis(dim, x.ndim)
+    start, end, step = slice(start, end, step).indices(x.shape[dim])
+    if (start, end, step) == (0, x.shape[dim], 1):
+        return x._replace()
+    if dim == x.ndim - 1:
+        raise NotImplementedError("MF-A slicing requires a leading dimension")
+    index = (slice(None),) * dim + (slice(start, end, step),)
+    return _with_planes(x, *(p[index] for p in _planes(x)))
 
 
 def _to_copy(x, dtype=None, device=None, **_):
@@ -298,37 +336,43 @@ def _to_copy(x, dtype=None, device=None, **_):
 def _reshape(x, size):
     size = list(size)
     total = math.prod(x.shape)
-    if -1 in size:
-        size[size.index(-1)] = total // -math.prod(size)
-    if not size or size[-1] != x.shape[-1] or math.prod(size) != total:
+    if size.count(-1) == 1 and all(n >= -1 for n in size):
+        known = -math.prod(size)
+        if known and total % known == 0:
+            size[size.index(-1)] = total // known
+    if (
+        not size
+        or any(n < 0 for n in size)
+        or size[-1] != x.shape[-1]
+        or math.prod(size) != total
+    ):
         raise NotImplementedError(
             "MF-A activations reshape in the leading dimensions only"
         )
     return x._replace(shape=tuple(size))
 
 
-def _cat(tensors):
+def _cat(tensors, dim=0):
     first = tensors[0]
+    dim = _axis(dim, first.ndim)
+    if dim == first.ndim - 1:
+        raise NotImplementedError(
+            "MF-A concatenation requires a leading dimension"
+        )
+    shape = first.shape[:dim] + first.shape[dim + 1 :]
     if any(
         not isinstance(t, Acts)
         or t.width != first.width
         or t.kx != first.kx
-        or t.shape[1:] != first.shape[1:]
+        or t.device != first.device
+        or t.shape[:dim] + t.shape[dim + 1 :] != shape
         for t in tensors
     ):
         raise ValueError(
-            "cat of MF-A activations of the same format, "
-            "exponent and features"
+            "MF-A cat requires the same format, scale, device and other dimensions"
         )
-    codes = torch.cat([t.codes for t in tensors])
-    scales = torch.cat([t.scales for t in tensors])
-    return Acts(
-        codes,
-        scales,
-        first.width,
-        first.kx,
-        (sum(t.shape[0] for t in tensors),) + tuple(first.shape[1:]),
-    )
+    codes, scales = zip(*(_planes(t) for t in tensors))
+    return _with_planes(first, torch.cat(codes, dim), torch.cat(scales, dim))
 
 
 class Weights(torch.Tensor):
@@ -337,25 +381,39 @@ class Weights(torch.Tensor):
     these weights (None: chosen from the operands of every product)."""
 
     @staticmethod
-    def __new__(cls, data, shape, ko=None):
+    def __new__(cls, data, shape, ko=None, *, device=None):
+        device = data.device if device is None else torch.device(device)
+        if device.type == "cuda" and device.index is None:
+            device = torch.device("cuda", torch.cuda.current_device())
         return torch.Tensor._make_wrapper_subclass(
             cls,
             tuple(shape),
             dtype=torch.uint8,
-            device=data.device,
+            device=device,
             requires_grad=False,
         )
 
-    def __init__(self, data, shape, ko=None):
+    def __init__(self, data, shape, ko=None, *, device=None):
         super().__init__()
-        self.data_bytes, self.ko, self._tensor = data, ko, None
+        self.data_bytes, self.ko, self._tensor = data.cpu(), ko, None
 
     def __tensor_flatten__(self):
-        return ["data_bytes"], {"shape": tuple(self.shape), "ko": self.ko}
+        return ["data_bytes"], {
+            "shape": tuple(self.shape),
+            "ko": self.ko,
+            "device": self.device,
+        }
 
     @staticmethod
     def __tensor_unflatten__(inner, meta, outer_size, outer_stride):
-        return Weights(inner["data_bytes"], meta["shape"], meta["ko"])
+        return Weights(
+            inner["data_bytes"], meta["shape"], meta["ko"],
+            device=meta.get("device"),
+        )
+
+    def __setstate__(self, state):
+        torch._utils._set_obj_state(self, state)
+        self.data_bytes = self.data_bytes.cpu()
 
     @classmethod
     def from_float(
@@ -368,10 +426,8 @@ class Weights(torch.Tensor):
         device = torch.device(device) if device is not None else w.device
         kind = "cuda" if device.type == "cuda" else "cpu"
         packed = mf.Weights.encode(w, width, block, kind, profile, steps)
-        data = torch.frombuffer(
-            bytearray(packed.to_bytes()), dtype=torch.uint8
-        ).to(device)
-        out = cls(data, packed.shape, ko)
+        data = torch.frombuffer(bytearray(packed.to_bytes()), dtype=torch.uint8)
+        out = cls(data, packed.shape, ko, device=device)
         out._tensor = packed
         return out
 
@@ -379,7 +435,7 @@ class Weights(torch.Tensor):
     def tensor(self):
         """The tensor of the library (mf.Weights) of these bytes."""
         if self._tensor is None:
-            host = self.data_bytes.detach().cpu().numpy().tobytes()
+            host = self.data_bytes.detach().numpy().tobytes()
             self._tensor = mf.Weights.from_bytes(host)
         return self._tensor
 
@@ -410,11 +466,11 @@ class Weights(torch.Tensor):
         kwargs = kwargs or {}
         w = args[0]
         if func in (aten.detach.default, aten.alias.default):
-            out = Weights(w.data_bytes, w.shape, w.ko)
+            out = Weights(w.data_bytes, w.shape, w.ko, device=w.device)
             out._tensor = w._tensor
             return out
         if func is aten.clone.default:
-            return Weights(w.data_bytes.clone(), w.shape, w.ko)
+            return Weights(w.data_bytes.clone(), w.shape, w.ko, device=w.device)
         if func is aten._to_copy.default:
             dtype, device = kwargs.get("dtype"), kwargs.get("device")
             if dtype is not None and dtype.is_floating_point:
@@ -425,11 +481,9 @@ class Weights(torch.Tensor):
                     f"a cast of BSMF weights to {dtype}: use a "
                     "floating-point dtype"
                 )
-            return Weights(
-                w.data_bytes if device is None else w.data_bytes.to(device),
-                w.shape,
-                w.ko,
-            )
+            target = w.device if device is None else device
+            data = w.data_bytes.clone() if target == w.device else w.data_bytes
+            return Weights(data, w.shape, w.ko, device=target)
         raise NotImplementedError(
             f"{func} on BSMF weights: the weights are read by the product "
             "(F.linear) or cast with .to(dtype)"
@@ -456,28 +510,46 @@ def _empty_output(rows, cols, device):
     )
 
 
-def _binary(call, a, b, ko):
-    if not isinstance(a, Acts) or not isinstance(b, Acts):
+def _operands(*operands):
+    """Throws unless the operands are Acts of one device; returns the first."""
+    x = operands[0]
+    if not all(isinstance(t, Acts) for t in operands):
         raise TypeError(
-            "an operation on MF takes two Acts; cast a float "
+            "an operation on MF takes Acts; cast a float "
             "tensor with Acts.from_float"
         )
-    if a.shape != b.shape or a.device != b.device:
+    if any(t.device != x.device for t in operands):
         raise ValueError(
-            f"operands of shapes {tuple(a.shape)} and "
-            f"{tuple(b.shape)} on {a.device} and {b.device}"
+            "operands on " + " and ".join(str(t.device) for t in operands)
         )
-    codes, scales, y = _empty_output(_rows(a.shape), a.shape[-1], a.device)
+    return x
+
+
+def _run(call, inputs, ko, x, *tail):
+    """Runs an entry of libmf on the references `inputs` (the arguments before
+    the result) into a new Acts of the shape of x; `tail` follows ko."""
+    codes, scales, y = _empty_output(_rows(x.shape), x.shape[-1], x.device)
     _c.check(
         call(
-            _c.ctypes.byref(a._as_ref()),
-            _c.ctypes.byref(b._as_ref()),
+            *inputs,
             _c.ctypes.byref(y),
             _c.AUTO if ko is None else mf._integer(ko, "ko", -32768, 32767),
-            _c.ctypes.byref(_options(a.device)),
+            *tail,
+            _c.ctypes.byref(_options(x.device)),
         )
     )
-    return Acts(codes, scales, 16, y.kx, a.shape)
+    return Acts(codes, scales, 16, y.kx, x.shape)
+
+
+def _same_shape(call, operands, ko, *tail):
+    x = _operands(*operands)
+    if any(t.shape != x.shape for t in operands):
+        raise ValueError(
+            "operands of shapes "
+            + " and ".join(str(tuple(t.shape)) for t in operands)
+        )
+    refs = [_c.ctypes.byref(t._as_ref()) for t in operands]
+    return _run(call, refs, ko, x, *tail)
 
 
 def add(a, b, ko=None):
@@ -485,12 +557,134 @@ def add(a, b, ko=None):
     the output scale 2^ko (None: the one under which no result saturates, from
     the largest elements of the operands; that reads a result back, a given ko
     makes the call asynchronous)."""
-    return _binary(_c.lib.mf_add, a, b, ko)
+    return _same_shape(_c.lib.mf_add, (a, b), ko)
 
 
 def mul(a, b, ko=None):
     """a * b of two Acts of one shape, elementwise: as `add`."""
-    return _binary(_c.lib.mf_mul, a, b, ko)
+    return _same_shape(_c.lib.mf_mul, (a, b), ko)
+
+
+# The functions below round once into MF16-A with the output scale 2^ko, the
+# same bits on the CPU and on CUDA. With ko=None the function chooses the scale
+# under which no result saturates: it runs twice and waits for the stream; a
+# given ko makes the call asynchronous.
+
+
+def sigmoid(x, ko=None):
+    """1 / (1 + e^-x)."""
+    return _same_shape(_c.lib.mf_sigmoid, (x,), ko, None)
+
+
+def tanh(x, ko=None):
+    return _same_shape(_c.lib.mf_tanh, (x,), ko, None)
+
+
+def gelu(x, ko=None):
+    """GELU in the tanh form (approximate="tanh" of torch)."""
+    return _same_shape(_c.lib.mf_gelu, (x,), ko, None)
+
+
+def silu(x, ko=None):
+    """x sigmoid(x)."""
+    return _same_shape(_c.lib.mf_silu, (x,), ko, None)
+
+
+def swiglu(gate, up, ko=None):
+    """silu(gate) * up in one chain: one rounding, no tensor in between."""
+    return _same_shape(_c.lib.mf_swiglu, (gate, up), ko, None)
+
+
+def exp2(x, ko=None):
+    return _same_shape(_c.lib.mf_exp2, (x,), ko, None)
+
+
+def exp(x, ko=None):
+    return _same_shape(_c.lib.mf_exp, (x,), ko, None)
+
+
+def log2(x, ko=None):
+    """log2(x); a negative x gives 0, x = 0 the largest negative value."""
+    return _same_shape(_c.lib.mf_log2, (x,), ko, None)
+
+
+def sqrt(x, ko=None):
+    """sqrt(x); a negative x gives 0."""
+    return _same_shape(_c.lib.mf_sqrt, (x,), ko, None)
+
+
+def rsqrt(x, ko=None):
+    """1 / sqrt(x); x = 0 gives the largest value, a negative x 0."""
+    return _same_shape(_c.lib.mf_rsqrt, (x,), ko, None)
+
+
+def pow(x, y, ko=None):
+    """x ** y of two Acts of one shape; a negative x gives 0."""
+    return _same_shape(_c.lib.mf_pow, (x, y), ko, None)
+
+
+def div(x, y, ko=None):
+    """x / y of two Acts of one shape; x / 0 is the largest value with the
+    sign of x, 0 / 0 is 0."""
+    return _same_shape(_c.lib.mf_div, (x, y), ko, None)
+
+
+def softmax(x, ko=None):
+    """The softmax of every row (the last dimension) of x."""
+    return _same_shape(_c.lib.mf_softmax, (x,), ko, None)
+
+
+def rms_norm(x, gain, eps=1e-6, ko=None):
+    """x * gain / sqrt(mean(x^2, -1) + eps): gain is an Acts of one row, the
+    features of x; eps is positive (kept to 32 bits)."""
+    _operands(x, gain)
+    if math.prod(gain.shape) != x.shape[-1] or gain.shape[-1] != x.shape[-1]:
+        raise ValueError(
+            f"rms_norm: a gain of shape {tuple(gain.shape)} for "
+            f"{x.shape[-1]} features"
+        )
+    refs = [_c.ctypes.byref(t._as_ref()) for t in (x, gain)]
+    return _run(
+        _c.lib.mf_rmsnorm,
+        [*refs, *_epsilon(eps)],
+        ko,
+        x,
+        None,
+    )
+
+
+def _functional_rms_norm(input, normalized_shape, weight=None, eps=None):
+    if not isinstance(input, Acts):
+        raise TypeError("rms_norm: input must be mf.torch.Acts")
+    cols = input.shape[-1]
+    if tuple(normalized_shape) != (cols,):
+        raise ValueError("rms_norm: MF-A normalizes only the last dimension")
+    if weight is None:
+        weight = Acts.from_float(
+            torch.ones(cols, dtype=torch.float32, device=input.device), width=8
+        )
+    if eps is None:
+        eps = torch.finfo(torch.float32).eps
+    return rms_norm(input, weight, eps)
+
+
+# The torch operations on Acts that are these functions.
+_UNARY = {
+    aten.sigmoid.default: sigmoid,
+    aten.tanh.default: tanh,
+    aten.silu.default: silu,
+    aten.exp2.default: exp2,
+    aten.exp.default: exp,
+    aten.log2.default: log2,
+    aten.sqrt.default: sqrt,
+    aten.rsqrt.default: rsqrt,
+}
+_BINARY = {
+    aten.add.Tensor: add,
+    aten.mul.Tensor: mul,
+    aten.div.Tensor: div,
+    aten.pow.Tensor_Tensor: pow,
+}
 
 
 def _functional_linear(x, weight, bias=None):
@@ -502,7 +696,7 @@ def _functional_linear(x, weight, bias=None):
         )
     if bias is not None:
         raise NotImplementedError(
-            "a bias needs the native MF sum (mf.ops); add it after a cast"
+            "F.linear on Acts requires bias=None; cast the output before adding a bias"
         )
     rows, cols = _rows(x.shape), x.shape[-1]
     out_features = weight.shape[0]
@@ -562,10 +756,38 @@ class Linear(torch.nn.Module):
             )
         self.in_features, self.out_features = weights.shape[1], weights.shape[0]
         self.width, self.kx, self.ko = width, kx, ko
-        self.register_buffer("bsmf", weights.data_bytes.detach().clone())
+        with torch.inference_mode(False):
+            self.register_buffer("bsmf", weights.data_bytes.detach().clone())
+        self.register_buffer(
+            "_execution", torch.empty(0, device=weights.device), persistent=False
+        )
         self.register_buffer(
             "bias", None if bias is None else bias.detach().clone().float()
         )
+        self._weights, self._version = None, None
+
+    def _apply(self, fn, recurse=True):
+        # Module.to applies fn to all buffers. Move the execution marker and
+        # the bias while keeping the serialized BSMF checkpoint on the host.
+        device = self._execution.device
+        data = self.bsmf
+        self._buffers["bsmf"] = None
+        try:
+            return super()._apply(fn, recurse=recurse)
+        finally:
+            self._buffers["bsmf"] = data
+            if self._execution.device != device:
+                self._weights, self._version = None, None
+
+    def _load_from_state_dict(self, *args, **kwargs):
+        super()._load_from_state_dict(*args, **kwargs)
+        # Older checkpoints could store the BSMF buffer on CUDA.
+        with torch.inference_mode(False):
+            self.bsmf = self.bsmf.cpu()
+            if self.bsmf.is_inference():
+                self.bsmf = self.bsmf.clone()
+            if self.bias is not None:
+                self.bias = self.bias.to(self._execution.device)
         self._weights, self._version = None, None
 
     @classmethod
@@ -580,7 +802,7 @@ class Linear(torch.nn.Module):
         """The weights as `Weights`, of the buffer `bsmf` (read again after it
         changed or moved)."""
         version = None if self.bsmf.is_inference() else self.bsmf._version
-        key = (version, self.bsmf.device, self.ko)
+        key = (version, self._execution.device)
         if (
             self._weights is None
             or self._weights.data_bytes is not self.bsmf
@@ -588,21 +810,32 @@ class Linear(torch.nn.Module):
             or version is None
         ):
             self._weights = Weights(
-                self.bsmf, (self.out_features, self.in_features), self.ko
+                self.bsmf,
+                (self.out_features, self.in_features),
+                self.ko,
+                device=self._execution.device,
             )
             self._version = key
+        elif self._weights.ko != self.ko:
+            weight = self._weights
+            self._weights = Weights(
+                self.bsmf, weight.shape, self.ko, device=weight.device
+            )
+            self._weights._tensor = weight._tensor
         return self._weights
 
     def calibrate(self, x, margin=4):
         """Fixes the exponent kx of the activations and the output scale ko
         from a representative input x (a float tensor): afterwards a row gives
-        the same output in every batch and the calls are asynchronous. kx is
+        the same output in every batch and the calls skip scale readbacks. kx is
         that of x lowered by `margin` octaves, ko the bound of the product
         plus one octave. Returns self."""
         x2 = x.detach().reshape(-1, self.in_features)
         self.kx = Acts.from_float(x2, self.width).kx - margin
         a = Acts.from_float(x2, self.width, self.kx)
-        probe = Weights(self.bsmf, self.weight.shape, None)
+        weight = self.weight
+        probe = Weights(self.bsmf, weight.shape, device=weight.device)
+        probe._tensor = weight.tensor
         self.ko = _functional_linear(a, probe).kx + 1
         return self
 
@@ -616,8 +849,7 @@ class Linear(torch.nn.Module):
         if isinstance(x, Acts):
             if self.bias is not None:
                 raise NotImplementedError(
-                    "a bias on MF-A activations needs "
-                    "the native MF sum (mf.ops)"
+                    "Linear on Acts requires bias=None; use a float input for a biased layer"
                 )
             return _functional_linear(x, self.weight)
         y = _FloatLinear.apply(x, (self.weight,), self.width, self.kx)

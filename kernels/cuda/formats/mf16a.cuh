@@ -4,9 +4,9 @@
 // MF16-A (formats/mf16a.hpp), as the activations and as the output of a
 // product.
 //
-// Activations: the codes are MF16 (mf16.cuh), held as three int8 planes
-// K16 = x0 + 2^7 x1 + 2^14 x2 with the sign on every plane. A block of 32 has
-// the scale byte of MF8-A.
+// Activations: the codes are MF16 (mf16.cuh), read as three int8 planes of
+// V = K16 mu = v0 + 2^7 v1 + 2^14 v2 (act.cuh) with the sign on every plane. A
+// block of 32 has the scale byte of MF8-A.
 //
 // Output: the 32 outputs of a scale block (consecutive rows of one column)
 // are rounded with one scale byte, the smallest that holds the largest of
@@ -30,34 +30,18 @@ namespace mf::cuda::kernels {
 
 template <>
 struct ActFormat<16> {
-  using Accumulator = Acc96;
+  using Accumulator = Acc96;  // MF weights of small lattices take an Acc64.
   static constexpr int kPlanes = 3;
-  static constexpr int kPasses = 3;
 
-  // Adds the weighted sum `sum` of plane `pass` of a block with the scale byte
-  // `scale_byte`: sum mu 2^(x + 7 pass) into the 96-bit sum (kMuFolded as in
-  // ActFormat<8>).
-  template <bool kWideFold, bool kMuFolded>
-  MF_DEVICE static void Fold(Acc96& acc, int sum, uint32_t scale_byte,
-                             int pass) {
-    const int mu = 8 + static_cast<int>(scale_byte & 7);
-    const uint32_t shift =
-        ((scale_byte >> 3) & 15) + 7u * static_cast<uint32_t>(pass);
-    if constexpr (kWideFold) {
-      AddProductShifted(acc, sum, mu, shift);
-    } else {
-      AddShifted(acc, kMuFolded ? sum : sum * mu, shift);
-    }
-  }
-
-  // Adds the sums of a half chunk whose weights already carry mu.
-  MF_DEVICE static void FoldPremultiplied(Acc96& acc, const int (&sums)[3],
-                                          uint32_t scale_byte) {
-    const uint32_t shift = (scale_byte >> 3) & 15;
-    MF_UNROLL
-    for (int plane = 0; plane < 3; ++plane) {
-      AddShifted(acc, sums[plane], shift + 7u * static_cast<uint32_t>(plane));
-    }
+  // Adds `sum` 2^(x + shift) to `acc` for the exponent x of the scale byte
+  // `scale_byte` (as ActFormat<8>): the shift is below 30, so the shifted sum
+  // stays within the 96 bits. An Acc96 or, where the sum of a row is below 2^63
+  // (MF weights of widths 4 to 8), an Acc64.
+  template <class Accumulator>
+  MF_DEVICE static void Fold(Accumulator& acc, int sum, uint32_t scale_byte,
+                             int shift) {
+    AddShifted(acc, sum,
+               ((scale_byte >> 3) & 15) + static_cast<uint32_t>(shift));
   }
 };
 

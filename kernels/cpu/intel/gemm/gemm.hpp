@@ -69,9 +69,12 @@ constexpr bool ItemSums128() {
 // The operands of one GEMM call.
 template <class Weights, int kActWidth>
 struct GemmOperands {
+  // The operands of the caller, for the one call.
+  // NOLINTBEGIN(cppcoreguidelines-avoid-const-or-ref-data-members)
   const Weights& weights;
   const PackedActs<kActWidth>& acts;
   const Out& out;
+  // NOLINTEND(cppcoreguidelines-avoid-const-or-ref-data-members)
   // The tokens (rows of the activations) of the product.
   size_t tokens;
 };
@@ -92,6 +95,9 @@ class Scratch {
 
   Scratch(const Scratch&) = delete;
   Scratch& operator=(const Scratch&) = delete;
+  Scratch(Scratch&&) = delete;
+  Scratch& operator=(Scratch&&) = delete;
+  ~Scratch() = default;
 
   // Returns the panels, vector r of rows at r PanelWords(Weights::kPlanes).
   [[nodiscard]] int32_t* Panels() const { return panels_.As<int32_t>(); }

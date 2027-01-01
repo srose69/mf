@@ -48,6 +48,7 @@ struct Weights {
   }
   explicit Weights(const std::vector<uint8_t>& bytes)
       : Weights(bytes.data(), bytes.size()) {}
+  Weights(const std::vector<uint8_t>&&) = delete;
 };
 // Parsed activations of format A: mf8a or mf16a.
 template <class A>
@@ -55,12 +56,12 @@ struct Acts {
   ActView view;
   Acts(const uint8_t* bytes, size_t size) : view(ParseAct(bytes, size)) {
     if (view.w != A::kWidth)
-      throw std::invalid_argument(A::kWidth == 8
-                                      ? "mf::Acts:the tensor is MF16-A"
-                                      : "mf::Acts:the tensor is MF8-A");
+      throw std::invalid_argument("mf::Acts:the tensor is MF" +
+                                  std::to_string(view.w) + "-A");
   }
   explicit Acts(const std::vector<uint8_t>& bytes)
       : Acts(bytes.data(), bytes.size()) {}
+  Acts(const std::vector<uint8_t>&&) = delete;
 };
 // ---------------------------------------------------------------- results
 // MF16-A output: codes Y[n][m] (N rows of ystride() uint16) and the scale byte
@@ -71,12 +72,16 @@ struct Mf16aResult {
   std::vector<uint16_t> codes;
   std::vector<uint8_t> scales;
   Mf16aResult() = default;
+  // Product dimensions: M features per row, N rows (tokens).
   Mf16aResult(size_t M_, size_t N_, int ko_)
       : M(M_),
         N(N_),
         ko(ko_),
         codes(N_ * Mf16aYstride(M_)),
         scales(N_ * Mf16aSstride(M_)) {}
+  [[nodiscard]] static Mf16aResult ForShape(size_t rows, size_t cols, int ko) {
+    return {cols, rows, ko};
+  }
   [[nodiscard]] size_t Ystride() const { return Mf16aYstride(M); }
   [[nodiscard]] size_t Sstride() const { return Mf16aSstride(M); }
   [[nodiscard]] float Value(size_t n, size_t m) const {
@@ -91,13 +96,17 @@ struct Mf16aResult {
       for (size_t m = 0; m < M; ++m) y[n * M + m] = Value(n, m);
     return y;
   }
-  // the destination of a kernel
-  Out MakeOut(float t, int kx) {
+  // MF16-A buffers for an operation that sets its own output exponent.
+  Out MakeOut() {
     Out o;
     o.code = codes.data();
     o.scale = scales.data();
     o.ystride = Ystride();
     o.sstride = Sstride();
+    return o;
+  }
+  Out MakeOut(float t, int kx) {
+    Out o = MakeOut();
     Mf16Scales(t, kx, ko, o.mt, o.E);
     return o;
   }
@@ -226,13 +235,17 @@ inline void GemmMfw(const MfwView& w, const ActView& x, const Out& out) {
     throw std::invalid_argument("mf::GemmMfw:the operands differ in cols");
   switch (w.w) {
     case 4:
-      return detail::GemmMfwWidth<4>(w, x, out);
+      detail::GemmMfwWidth<4>(w, x, out);
+      break;
     case 6:
-      return detail::GemmMfwWidth<6>(w, x, out);
+      detail::GemmMfwWidth<6>(w, x, out);
+      break;
     case 8:
-      return detail::GemmMfwWidth<8>(w, x, out);
+      detail::GemmMfwWidth<8>(w, x, out);
+      break;
     default:
-      return detail::GemmMfwWidth<16>(w, x, out);
+      detail::GemmMfwWidth<16>(w, x, out);
+      break;
   }
 }
 
@@ -273,6 +286,14 @@ inline void GemmMf16a(const BsmfView& w, const ActView& x, int ko,
 inline Mf16aResult GemmMf16a(const BsmfView& w, const ActView& x, int ko) {
   Mf16aResult r(w.rows, x.rows, ko);
   Gemm(w, x, r.MakeOut(w.t, x.Exponent()));
+  return r;
+}
+inline Mf16aResult GemmMf16a(const MfwView& w, const ActView& x, int ko) {
+  Mf16aResult r(w.rows, x.rows, ko);
+  Out out = r.MakeOut();
+  out.mt = 1;
+  out.E = MfwScales(w.exponent, x.Exponent(), ko);
+  GemmMfw(w, x, out);
   return r;
 }
 template <class W, class A>

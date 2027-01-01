@@ -52,6 +52,21 @@ void ClearScalePadding(const ActRef& x, cudaStream_t stream) {
 
 }  // namespace
 
+void TrimWorkspace() {
+  int device = 0;
+  MF_CUDA_CHECK(cudaGetDevice(&device));
+  detail::WorkspaceCache& cache = detail::Cache(device);
+  const std::unique_lock<std::shared_mutex> lock(cache.gate);
+  if (!cache.entries.empty()) {
+    MF_CUDA_CHECK(cudaDeviceSynchronize());
+    for (auto entry = cache.entries.begin(); entry != cache.entries.end();) {
+      if (entry->second) entry->second->Release();
+      entry = cache.entries.erase(entry);
+    }
+  }
+  detail::TrimCoreScratch();
+}
+
 void CastToActs(const void* values, Dtype type, const ActRef& y,
                 cudaStream_t stream) {
   CheckTensor(y, "mf::cuda::CastToActs");
@@ -82,9 +97,10 @@ int FindExponent(const void* values, Dtype type, size_t rows, size_t cols,
     throw std::invalid_argument(
         "mf::cuda::FindExponent:rows x cols values, cols % 32 == 0");
   }
-  detail::Workspace& workspace = WorkspaceOf(stream);
+  const auto lease = WorkspaceOf(stream);
+  detail::Workspace& workspace = *lease.workspace;
   const std::lock_guard<std::mutex> lock(workspace.mutex);
-  const kn::CodecStats start{~0ULL, 0, 0, 0};
+  const kn::CodecStats start{~0ULL, 0, 0, 0, 0, 0};
   MF_CUDA_CHECK(cudaMemcpyAsync(workspace.stats, &start, sizeof(start),
                                 cudaMemcpyHostToDevice, stream));
   const unsigned blocks = BlocksFor(rows * cols);
@@ -160,12 +176,13 @@ void CastWeights(const DeviceWeights& w, Dtype type, void* out,
 
 double ActivationL1(const ActRef& x, cudaStream_t stream) {
   CheckTensor(x, "mf::cuda::ActivationL1");
-  detail::Workspace& workspace = WorkspaceOf(stream);
+  const auto lease = WorkspaceOf(stream);
+  detail::Workspace& workspace = *lease.workspace;
   const std::lock_guard<std::mutex> lock(workspace.mutex);
   unsigned long long* sums =
       reinterpret_cast<unsigned long long*>(workspace.Reserve(x.rows * 8));
   MF_CUDA_CHECK(cudaMemsetAsync(sums, 0, x.rows * 8, stream));
-  const kn::CodecStats start{~0ULL, 0, 0, 0};
+  const kn::CodecStats start{~0ULL, 0, 0, 0, 0, 0};
   MF_CUDA_CHECK(cudaMemcpyAsync(workspace.stats, &start, sizeof(start),
                                 cudaMemcpyHostToDevice, stream));
   const kn::ActStrides strides = StridesOf(x);
@@ -190,9 +207,10 @@ double ActivationL1(const ActRef& x, cudaStream_t stream) {
 
 int PeakExponent(const ActRef& x, cudaStream_t stream) {
   CheckTensor(x, "mf::cuda::PeakExponent");
-  detail::Workspace& workspace = WorkspaceOf(stream);
+  const auto lease = WorkspaceOf(stream);
+  detail::Workspace& workspace = *lease.workspace;
   const std::lock_guard<std::mutex> lock(workspace.mutex);
-  const kn::CodecStats start{~0ULL, 0, 0, INT32_MIN};
+  const kn::CodecStats start{~0ULL, 0, 0, INT32_MIN, 0, 0};
   MF_CUDA_CHECK(cudaMemcpyAsync(workspace.stats, &start, sizeof(start),
                                 cudaMemcpyHostToDevice, stream));
   const kn::ActStrides strides = StridesOf(x);
@@ -212,6 +230,40 @@ int PeakExponent(const ActRef& x, cudaStream_t stream) {
   MF_CUDA_CHECK(cudaStreamSynchronize(stream));
   if (result.peak_length == INT32_MIN) return INT32_MIN;
   return result.peak_length + x.kx - (x.width == 16 ? 16 : 5);
+}
+
+const int8_t* DeviceActs::Planes() const { return Planes(nullptr); }
+
+const int8_t* DeviceActs::Planes(cudaStream_t stream) const {
+  if (!planes_mutex_) return x0_;
+  const std::lock_guard<std::mutex> lock(*planes_mutex_);
+  if (x0_ != nullptr || codes_ == nullptr) return x0_;
+  cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
+  MF_CUDA_CHECK(cudaStreamIsCapturing(stream, &capture));
+  if (capture != cudaStreamCaptureStatusNone) {
+    throw std::runtime_error(
+        "CUDA DeviceActs::Planes: prepare the planes before graph capture");
+  }
+  int8_t* planes = nullptr;
+  MF_CUDA_CHECK(cudaMalloc(&planes, (w_ == 16 ? 3 : 2) * N_ * K_));
+  try {
+    const kn::ActStrides strides{code_stride_, xs_stride_};
+    const unsigned blocks = BlocksFor(N_ * K_);
+    if (w_ == 16) {
+      kn::SplitPlanes<16><<<blocks, kn::kCodecThreads, 0, stream>>>(
+          codes_, xs_, N_, K_, strides, planes);
+    } else {
+      kn::SplitPlanes<8><<<blocks, kn::kCodecThreads, 0, stream>>>(
+          codes_, xs_, N_, K_, strides, planes);
+    }
+    MF_CUDA_CHECK(cudaGetLastError());
+    MF_CUDA_CHECK(cudaStreamSynchronize(stream));
+    x0_ = planes;
+  } catch (...) {
+    cudaFree(planes);
+    throw;
+  }
+  return x0_;
 }
 
 }  // namespace mf::cuda

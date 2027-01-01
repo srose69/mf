@@ -15,6 +15,7 @@
 #include "mf/encode.hpp"
 #include "mf/gemm.hpp"
 #include "mf/mf.h"
+#include "mf/ops.hpp"
 #include "src/capi_convert.hpp"
 #include "src/capi_tensor.hpp"
 #if MF_BUILT_CUDA
@@ -25,9 +26,9 @@
 struct mf_weights {
   std::vector<uint8_t> bytes;
   mf::BsmfView view;
-  std::once_flag bound_once;
-  double bound = 0;  // WeightBound of the weights (the output scale of
-                     // mf_linear), computed on first use
+  mutable std::once_flag bound_once;
+  mutable double bound = 0;  // WeightBound of the weights (the output scale of
+                             // mf_linear), computed on first use
 #if MF_BUILT_CUDA
   std::mutex m;
   std::map<int, std::unique_ptr<mf::cuda::DeviceWeights>>
@@ -129,14 +130,17 @@ struct Sink {
 // ---------------------------------------------------------------- the element
 // types of the caller: float32, float16, bfloat16
 using mf::detail::Bf16ToFloat;
-using mf::detail::FloatToBf16;
-using mf::detail::FloatToHalf;
 using mf::detail::HalfToFloat;
 using mf::detail::StoreValues;
 void CheckDtype(mf_dtype t) {
   if (t != MF_F32 && t != MF_F16 && t != MF_BF16)
     throw std::invalid_argument(
         "the element type is MF_F32, MF_F16 or MF_BF16");
+}
+void CheckKo(int ko, bool allow_auto = true) {
+  if (allow_auto && ko == MF_AUTO) return;
+  if (ko < -32768 || ko > 32767)
+    throw std::invalid_argument("the output exponent ko is a 16-bit integer");
 }
 // The values of a buffer of `type` as doubles (exact), and the values of floats
 // stored into a buffer of `type`.
@@ -154,8 +158,8 @@ std::vector<double> ValuesAsDoubles(const void* p, mf_dtype type, size_t n) {
 // in memory Throws unless `x` is an MF-A tensor; `whole_blocks`: its rows are
 // whole blocks of 32 (the operands of a product and the tensors to encode), not
 // the partial last block of an output.
-void CheckRef(const mf_acts_ref* x, const char* what,
-              bool whole_blocks = true) {
+void CheckRefShape(const mf_acts_ref* x, const char* what,
+                   bool whole_blocks = true) {
   Need(x, what);
   if (x->codes == nullptr || x->scales == nullptr || x->rows == 0 ||
       x->cols == 0 || (whole_blocks && x->cols % 32 != 0) ||
@@ -164,6 +168,16 @@ void CheckRef(const mf_acts_ref* x, const char* what,
         std::string(what) +
         ": an MF-A tensor of rows x cols values (cols % 32 == 0 for an "
         "operand, width 8 or 16) with its codes and scale bytes is needed");
+}
+void CheckKx(int kx, const char* what) {
+  if (kx < -32768 || kx > 32767)
+    throw std::invalid_argument(std::string(what) +
+                                ": the exponent kx is a 16-bit integer");
+}
+void CheckRef(const mf_acts_ref* x, const char* what,
+              bool whole_blocks = true) {
+  CheckRefShape(x, what, whole_blocks);
+  CheckKx(x->kx, what);
 }
 // The view of an MF-A tensor in host memory.
 mf::ActView HostView(const mf_acts_ref& x) {
@@ -225,6 +239,34 @@ const mf::cuda::DeviceWeights& DeviceCopy(const mf_weights* w, int device) {
 #endif
 }  // namespace
 
+namespace {
+// The options of the encoder for a layout and a profile of the C interface; the
+// steps are the table of profile Q (null: fitted by the encoder) and are
+// ignored for profile U.
+mf::BsmfOptions EncoderOptions(mf_layout layout, mf_profile profile,
+                               const uint8_t* steps) {
+  if (layout != MF_LAYOUT_LANE && layout != MF_LAYOUT_DWORD)
+    throw std::invalid_argument("layout: MF_LAYOUT_LANE or MF_LAYOUT_DWORD");
+  if (profile != MF_PROFILE_U && profile != MF_PROFILE_Q)
+    throw std::invalid_argument("profile: MF_PROFILE_U or MF_PROFILE_Q");
+  mf::BsmfOptions options;
+  options.layout =
+      layout == MF_LAYOUT_DWORD ? mf::Layout::kDword : mf::Layout::kLane;
+  options.profile = profile == MF_PROFILE_Q ? mf::Profile::kQ : mf::Profile::kU;
+  options.steps = profile == MF_PROFILE_Q ? steps : nullptr;
+  return options;
+}
+// The MF16-A result of a function as the reference writes it.
+mf::Out OutOf(const mf_acts_ref& y) {
+  mf::Out o;
+  o.code = static_cast<uint16_t*>(y.codes);
+  o.scale = y.scales;
+  o.ystride = mf::Mf16aYstride(y.cols);
+  o.sstride = mf::Mf16aSstride(y.cols);
+  return o;
+}
+}  // namespace
+
 extern "C" {
 const char* mf_version(void) { return MF_VERSION_STRING; }
 const char* mf_last_error(void) { return LastError().c_str(); }
@@ -244,25 +286,19 @@ int mf_has_cuda(void) {
 #endif
   return 0;
 }
-
-namespace {
-// The options of the encoder for a layout and a profile of the C interface; the
-// steps are the table of profile Q (null: fitted by the encoder) and are
-// ignored for profile U.
-mf::BsmfOptions EncoderOptions(mf_layout layout, mf_profile profile,
-                               const uint8_t* steps) {
-  if (layout != MF_LAYOUT_LANE && layout != MF_LAYOUT_DWORD)
-    throw std::invalid_argument("layout: MF_LAYOUT_LANE or MF_LAYOUT_DWORD");
-  if (profile != MF_PROFILE_U && profile != MF_PROFILE_Q)
-    throw std::invalid_argument("profile: MF_PROFILE_U or MF_PROFILE_Q");
-  mf::BsmfOptions options;
-  options.layout =
-      layout == MF_LAYOUT_DWORD ? mf::Layout::kDword : mf::Layout::kLane;
-  options.profile = profile == MF_PROFILE_Q ? mf::Profile::kQ : mf::Profile::kU;
-  options.steps = profile == MF_PROFILE_Q ? steps : nullptr;
-  return options;
+mf_status mf_cuda_trim_cache(int cuda_device) {
+  return Guard([&] {
+#if MF_BUILT_CUDA
+    const DeviceGuard device(
+        {MF_DEVICE_CUDA, MF_KERNEL_AUTO, cuda_device, nullptr});
+    mf::cuda::TrimWorkspace();
+#else
+    (void)cuda_device;
+    NoCuda();
+#endif
+  });
 }
-}  // namespace
+
 mf_status mf_weights_encode_f32(const float* w, size_t rows, size_t cols,
                                 int width, int block, mf_layout layout,
                                 mf_profile profile, const uint8_t* steps,
@@ -405,6 +441,7 @@ mf_status mf_gemm(const mf_weights* w, const mf_acts* x, const mf_output* y,
     if (y->format != MF_OUT_MF16 && y->format != MF_OUT_MF16A)
       throw std::invalid_argument(
           "mf_gemm: the output format is MF_OUT_MF16 or MF_OUT_MF16A");
+    CheckKo(y->ko, false);
     const mf_options opt =
         options ? *options
                 : mf_options{MF_DEVICE_CPU, MF_KERNEL_AUTO, 0, nullptr};
@@ -535,14 +572,12 @@ mf_status mf_acts_from_values(const void* x, mf_dtype type, mf_acts_ref* y,
                               const mf_options* options) {
   return Guard([&] {
     Need(x, "x");
-    CheckRef(y, "mf_acts_from_values");
+    CheckRefShape(y, "mf_acts_from_values");
     CheckDtype(type);
     CheckDeviceOption(options);
     if (y->kx == MF_AUTO)
       y->kx = FindKx(x, type, y->rows, y->cols, y->width, options);
-    if (y->kx < -32768 || y->kx > 32767)
-      throw std::invalid_argument(
-          "mf_acts_from_values: the exponent kx is a 16-bit integer");
+    CheckKx(y->kx, "mf_acts_from_values");
     if (OnCuda(options)) {
 #if MF_BUILT_CUDA
       const DeviceGuard device(*options);
@@ -612,6 +647,7 @@ mf_status mf_linear(const mf_weights* w, const mf_acts_ref* x, mf_acts_ref* y,
     Need(w, "w");
     CheckRef(x, "mf_linear");
     Need(y, "y");
+    CheckKo(ko);
     CheckDeviceOption(options);
     const mf::BsmfView& A = w->view;
     if (x->cols != A.cols)
@@ -622,9 +658,7 @@ mf_status mf_linear(const mf_weights* w, const mf_acts_ref* x, mf_acts_ref* y,
           "mf_linear: y is MF16-A of x rows x w rows values, with its codes "
           "and scale bytes");
     if (ko == MF_AUTO) {
-      std::call_once(const_cast<mf_weights*>(w)->bound_once, [&] {
-        const_cast<mf_weights*>(w)->bound = mf::WeightBound(A);
-      });
+      std::call_once(w->bound_once, [&] { w->bound = mf::WeightBound(A); });
       double l1 = 0;
       if (OnCuda(options)) {
 #if MF_BUILT_CUDA
@@ -721,6 +755,7 @@ void BinaryOp(const mf_acts_ref* a, const mf_acts_ref* b, mf_acts_ref* y,
   CheckRef(a, who);
   CheckRef(b, who);
   Need(y, "y");
+  CheckKo(ko);
   CheckDeviceOption(options);
   if (a->rows != b->rows || a->cols != b->cols || y->rows != a->rows ||
       y->cols != a->cols || y->width != 16 || y->codes == nullptr ||
@@ -750,9 +785,9 @@ void BinaryOp(const mf_acts_ref* a, const mf_acts_ref* b, mf_acts_ref* y,
   o.ystride = mf::Mf16aYstride(a->cols);
   o.sstride = mf::Mf16aSstride(a->cols);
   if (multiply)
-    mf::reference::Mul(HostView(*a), HostView(*b), ko, o);
+    mf::Mul(HostView(*a), HostView(*b), ko, o);
   else
-    mf::reference::Add(HostView(*a), HostView(*b), ko, o);
+    mf::Add(HostView(*a), HostView(*b), ko, o);
   y->kx = ko;
 }
 }  // namespace
@@ -763,6 +798,115 @@ mf_status mf_add(const mf_acts_ref* a, const mf_acts_ref* b, mf_acts_ref* y,
 mf_status mf_mul(const mf_acts_ref* a, const mf_acts_ref* b, mf_acts_ref* y,
                  int ko, const mf_options* options) {
   return Guard([&] { BinaryOp(a, b, y, ko, options, true); });
+}
+
+namespace {
+// Throws unless y is an MF16-A tensor of the shape of x.
+void CheckResult(const mf_acts_ref& x, const mf_acts_ref* y, const char* who) {
+  Need(y, "y");
+  if (y->rows != x.rows || y->cols != x.cols || y->width != 16 ||
+      y->codes == nullptr || y->scales == nullptr)
+    throw std::invalid_argument(
+        std::string(who) +
+        ": y is MF16-A of the shape of x, with its codes and scale bytes");
+}
+// A function of one tensor x, or of x and x2, on the host or on the device.
+void FunctionOp(mf::Function f, const char* who, const mf_acts_ref* x,
+                const mf_acts_ref* x2, mf_acts_ref* y, int ko, unsigned* flags,
+                const mf_options* options) {
+  CheckRef(x, who);
+  if (mf::TakesSecond(f)) {
+    CheckRef(x2, who);
+    if (x2->rows != x->rows || x2->cols != x->cols)
+      throw std::invalid_argument(std::string(who) +
+                                  ": the operands have the same rows x cols");
+  }
+  CheckResult(*x, y, who);
+  CheckKo(ko);
+  CheckDeviceOption(options);
+  if (OnCuda(options)) {
+#if MF_BUILT_CUDA
+    const DeviceGuard device(*options);
+    mf::cuda::ActRef out = DeviceRef(*y);
+    mf::cuda::Apply(f, DeviceRef(*x),
+                    mf::TakesSecond(f) ? DeviceRef(*x2) : mf::cuda::ActRef{},
+                    out, ko, flags, StreamOf(*options));
+    y->kx = out.kx;
+    return;
+#else
+    NoCuda();
+#endif
+  }
+  const mf::ActView X = HostView(*x);
+  int scale = 0;
+  const unsigned got = mf::Apply(f, X, mf::TakesSecond(f) ? HostView(*x2) : X,
+                                 ko, OutOf(*y), &scale);
+  y->kx = scale;
+  if (flags != nullptr) *flags = got;
+}
+}  // namespace
+
+#define MF_FUNCTION_(name, FN)                                                \
+  mf_status name(const mf_acts_ref* x, mf_acts_ref* y, int ko,                \
+                 unsigned* flags, const mf_options* options) {                \
+    return Guard([&] {                                                        \
+      FunctionOp(mf::Function::FN, #name, x, nullptr, y, ko, flags, options); \
+    });                                                                       \
+  }
+#define MF_FUNCTION2_(name, FN)                                               \
+  mf_status name(const mf_acts_ref* x, const mf_acts_ref* x2, mf_acts_ref* y, \
+                 int ko, unsigned* flags, const mf_options* options) {        \
+    return Guard([&] {                                                        \
+      FunctionOp(mf::Function::FN, #name, x, x2, y, ko, flags, options);      \
+    });                                                                       \
+  }
+MF_FUNCTION_(mf_sigmoid, kSigmoid)
+MF_FUNCTION_(mf_tanh, kTanh)
+MF_FUNCTION_(mf_gelu, kGelu)
+MF_FUNCTION_(mf_exp2, kExp2)
+MF_FUNCTION_(mf_exp, kExp)
+MF_FUNCTION_(mf_log2, kLog2)
+MF_FUNCTION_(mf_sqrt, kSqrt)
+MF_FUNCTION_(mf_rsqrt, kRsqrt)
+MF_FUNCTION_(mf_silu, kSilu)
+MF_FUNCTION_(mf_softmax, kSoftmax)
+MF_FUNCTION2_(mf_pow, kPow)
+MF_FUNCTION2_(mf_div, kDivide)
+MF_FUNCTION2_(mf_swiglu, kSwiGlu)
+#undef MF_FUNCTION_
+#undef MF_FUNCTION2_
+
+mf_status mf_rmsnorm(const mf_acts_ref* x, const mf_acts_ref* gain,
+                     uint32_t eps_mantissa, int eps_exponent, mf_acts_ref* y,
+                     int ko, unsigned* flags, const mf_options* options) {
+  return Guard([&] {
+    CheckRef(x, "mf_rmsnorm");
+    CheckRef(gain, "mf_rmsnorm");
+    CheckResult(*x, y, "mf_rmsnorm");
+    CheckKo(ko);
+    CheckDeviceOption(options);
+    if (gain->rows != 1 || gain->cols != x->cols || eps_mantissa == 0)
+      throw std::invalid_argument(
+          "mf_rmsnorm: the gain is one row of the columns of x, eps is"
+          " positive");
+    if (flags != nullptr) *flags = 0;
+    if (OnCuda(options)) {
+#if MF_BUILT_CUDA
+      const DeviceGuard device(*options);
+      mf::cuda::ActRef out = DeviceRef(*y);
+      mf::cuda::RmsNorm(DeviceRef(*x), DeviceRef(*gain), eps_mantissa,
+                        eps_exponent, out, ko, StreamOf(*options));
+      y->kx = out.kx;
+      return;
+#else
+      NoCuda();
+#endif
+    }
+    int scale = 0;
+    mf::RmsNorm(HostView(*x), HostView(*gain), eps_mantissa, eps_exponent, ko,
+                OutOf(*y), &scale);
+    y->kx = scale;
+  });
 }
 
 mf_status mf_tensor_from_values(const void* values, mf_dtype type, size_t rows,
@@ -830,7 +974,7 @@ mf_status mf_tensor_linear(const mf_tensor* w, const mf_acts_ref* x,
                            mf_acts_ref* y, int ko, const mf_options* options) {
   return Guard([&] {
     Need(w, "w");
-    CheckRef(x, "mf_tensor_linear");
+    CheckRefShape(x, "mf_tensor_linear");
     Need(y, "y");
     CheckDeviceOption(options);
     if (ko != MF_AUTO && (ko < -4096 || ko > 4096))
@@ -841,6 +985,7 @@ mf_status mf_tensor_linear(const mf_tensor* w, const mf_acts_ref* x,
       throw mf::NotBuiltError(
           "mf_tensor_linear: the tensors with blocks run on the CPU");
     }
+    CheckKx(x->kx, "mf_tensor_linear");
     if (weights == nullptr) {
       mf::detail::TensorLinear(w, x, y, ko, options);
       return;

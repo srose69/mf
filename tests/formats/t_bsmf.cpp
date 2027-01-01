@@ -4,6 +4,7 @@
 // The BSMF format (mf/formats/bsmf.hpp): the geometry against the accessors in
 // both layouts, relayout, the checks of the parser, the lattice of profile Q
 // and the encoder in both layouts.
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <random>
@@ -151,7 +152,7 @@ void CheckLattice() {
 void CheckEncoder(std::mt19937& g, int w, int b, size_t rows, size_t cols) {
   std::normal_distribution<double> normal;
   std::vector<double> values(rows * cols);
-  for (double& v : values) v = normal(g);
+  std::ranges::generate(values, [&] { return normal(g); });
   const uint8_t steps[16] = {1, 2, 2, 3, 1, 1, 2, 4, 1, 2, 3, 1, 2, 1, 1, 2};
   for (const bool use_steps : {false, true}) {
     std::vector<uint8_t> by_layout[2];
@@ -180,6 +181,14 @@ void CheckEncoder(std::mt19937& g, int w, int b, size_t rows, size_t cols) {
 }  // namespace
 
 int main() {
+  bool rejected = false;
+  try {
+    mf::BlankBsmf({}, 12, 1.0f, nullptr);
+  } catch (const std::invalid_argument&) {
+    rejected = true;
+  }
+  MF_EXPECT(rejected, "blank BSMF requires room for its header");
+
   std::mt19937 g(2026);
   for (const int w : {4, 6, 8}) {
     for (const int b : {8, 16, 32}) {

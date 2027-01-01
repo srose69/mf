@@ -82,8 +82,9 @@ inline void FailAt(const char* file, int line, const char* fmt, ...) {
   } while (0)
 // An integer of the environment (the tests read it before their threads start).
 inline int EnvInt(const char* name, int fallback) {
-  const char* v = std::getenv(
-      name);  // NOLINT(concurrency-mt-unsafe): read before the threads start
+  // Read before the threads start.
+  // NOLINTNEXTLINE(concurrency-mt-unsafe)
+  const char* v = std::getenv(name);
   if (v == nullptr || *v == '\0') return fallback;
   char* end = nullptr;
   const long x = std::strtol(v, &end, 10);
@@ -115,26 +116,25 @@ void Run(const std::vector<Case>& list, uint64_t seed, const F& f) {
     omp_set_num_threads(inner);
 #pragma omp for schedule(dynamic, 1)
     for (size_t i = 0; i < list.size(); ++i) {
+      // f takes std::mt19937&: a const g does not compile.
+      // NOLINTNEXTLINE(misc-const-correctness)
       std::mt19937 g = Rng(seed, i);
       f(list[i], g);
-    }  // NOLINT(misc-const-correctness): f takes std::mt19937&, a const g does
-       // not compile
+    }
   }
 #else
   for (size_t i = 0; i < list.size(); ++i) {
+    // f takes std::mt19937&: a const g does not compile.
+    // NOLINTNEXTLINE(misc-const-correctness)
     std::mt19937 g = Rng(seed, i);
     f(list[i], g);
-  }  // NOLINT(misc-const-correctness): f takes std::mt19937&, a const g does
-     // not compile
+  }
 #endif
 }
 // The summary line of a test and its exit code.
 inline int Report(const char* name) {
   std::printf("%s: %ld cases, %s (%ld failures)\n", name, Cases().load(),
-              Fails() ? "FAILED" : "OK",
-              Fails().load());  // NOLINT(modernize-use-std-print): shared with
-                                // the CUDA tests, which nvcc 12.0 compiles with
-                                // a GCC 12 host (no <print>)
+              Fails() ? "FAILED" : "OK", Fails().load());
   return Fails() != 0;
 }
 }  // namespace mf_test

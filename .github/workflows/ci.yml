@@ -23,6 +23,31 @@ jobs:
       - name: Test
         run: ctest --preset cpu -j 1 --output-on-failure
 
+  restricted:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - weights: none
+            acts: mf8a
+          - weights: bsmf4_b16
+            acts: mf16a
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-14 ninja-build
+      - name: Configure
+        run: >-
+          cmake -S . -B build/restricted -G Ninja -DCMAKE_CXX_COMPILER=g++-14
+          -DMF_CUDA=OFF -DMF_NATIVE=OFF -DMF_BUILD_BENCH=OFF
+          -DMF_WEIGHTS=${{ matrix.weights }} -DMF_ACTS=${{ matrix.acts }}
+      - name: Build
+        run: cmake --build build/restricted -j "$(nproc)"
+      - name: Test installed consumers
+        run: ctest --test-dir build/restricted --output-on-failure -R '^install_smoke$'
+
   sanitizers:
     runs-on: ubuntu-24.04
     steps:
@@ -42,6 +67,18 @@ jobs:
 
   wheel:
     runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - weights: all
+            acts: all
+            act_width: 16
+          - weights: none
+            acts: mf8a
+            act_width: 8
+          - weights: bsmf4_b16
+            acts: mf16a
+            act_width: 16
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -49,7 +86,7 @@ jobs:
           python-version: "3.12"
       - name: Build and import the wheel
         env:
-          CMAKE_ARGS: -DMF_CUDA=OFF
+          CMAKE_ARGS: -DMF_CUDA=OFF -DMF_WEIGHTS=${{ matrix.weights }} -DMF_ACTS=${{ matrix.acts }}
           CXX: g++-14
         run: |
           sudo apt-get update
@@ -57,4 +94,8 @@ jobs:
           python -m pip install .
           python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
           python -c "import mf; print(mf.__file__)"
-          python tests/python/t_torch.py
+          if [ "${{ matrix.weights }}" = all ]; then
+            python tests/python/t_torch.py
+          else
+            python tests/python/t_restricted.py "${{ matrix.weights }}" "${{ matrix.act_width }}"
+          fi

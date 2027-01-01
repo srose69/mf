@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
+#include <numeric>
 #include <random>
 #include <string>
 #include <vector>
@@ -79,10 +80,10 @@ struct Shape {
 
 // Returns the largest |acc| of the exact sums.
 u128 LargestMagnitude(const std::vector<i128>& exact) {
-  u128 largest = 0;
-  for (const i128 v : exact)
-    largest = std::max(largest, v < 0 ? u128(0) - u128(v) : u128(v));
-  return largest;
+  return std::accumulate(
+      exact.begin(), exact.end(), u128{0}, [](u128 largest, i128 v) {
+        return std::max(largest, v < 0 ? u128(0) - u128(v) : u128(v));
+      });
 }
 
 // Writes the MF16-A product of `A` and `X` with the output scale 2^ko by the
@@ -199,7 +200,8 @@ struct CodeCase {
 };
 
 void ProductCase(const CodeCase& c, std::mt19937& g) {
-  const bool wide_weights = kW == 16, wide_acts = c.xw == 16;
+  constexpr bool wide_weights = kW == 16;
+  const bool wide_acts = c.xw == 16;
   const size_t M = wide_weights ? 1024 : size_t(1) << kW,
                N = wide_acts ? 1024 : 256, p = size_t(c.pos);
   const size_t first_weight = size_t(c.weight_chunk) * M,
@@ -262,12 +264,13 @@ void ProductCase(const CodeCase& c, std::mt19937& g) {
   const std::pair<const char*, int64_t> r[2] = {{"reference", bad(ref)},
                                                 {"kernel", bad(kern)}};
   for (const auto& x : r)
-    MF_EXPECT(x.second < 0,
-              "%s w=%d xw=%d q=%d variant=%d pos=%zu: weight code %lld x "
-              "activation code %lld",
-              x.first, kW, c.xw, int(c.q), c.variant, p,
-              (long long)(first_weight + size_t(x.second / int64_t(N))),
-              (long long)(first_act + size_t(x.second % int64_t(N))));
+    MF_EXPECT(
+        x.second < 0,
+        "%s w=%d xw=%d q=%d variant=%d pos=%zu: weight code %lld x "
+        "activation code %lld",
+        x.first, kW, c.xw, int(c.q), c.variant, p,
+        static_cast<long long>(first_weight + size_t(x.second / int64_t(N))),
+        static_cast<long long>(first_act + size_t(x.second % int64_t(N))));
 }
 }  // namespace
 

@@ -53,12 +53,15 @@ struct Elem<4, ProfileU> {
   static constexpr int kPlanes = 1;
   static constexpr int kPlaneShift = 1;
 
-  MF_DEVICE static void Load(const uint8_t* chunk, const int16_t*,
+  MF_DEVICE static void Load(const uint8_t* chunk, const int16_t* /*unused*/,
                              uint32_t (&w)[8]) {
     uint32_t words[4];
     LoadGlobalWords<4>(chunk, words);
     MF_UNROLL
+    // The offset stays far below 2^32: a 32-bit multiply is enough.
+    // NOLINTBEGIN(bugprone-implicit-widening-of-multiplication-result)
     for (int i = 0; i < 4; ++i) DecodeMf4U(words[i], w[2 * i], w[2 * i + 1]);
+    // NOLINTEND(bugprone-implicit-widening-of-multiplication-result)
   }
 };
 

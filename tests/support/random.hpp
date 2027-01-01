@@ -156,7 +156,8 @@ inline std::vector<uint8_t> RandomAct(std::mt19937& g, size_t rows, size_t cols,
   d.resize(16 + st * rows + sst * rows, 0);
   for (size_t i = 0; i < rows; ++i)
     for (size_t k = 0; k < cols; ++k) {
-      const uint32_t sign = (g() & 1) << (w - 1), top = (1u << (w - 1)) - 1;
+      const uint32_t sign = uint32_t(g() & 1) << (w - 1),
+                     top = (1u << (w - 1)) - 1;
       const uint32_t code =
           extreme ? (top | sign) : uint32_t(g()) & ((1u << w) - 1);
       for (size_t by = 0; by < bytes; ++by)
@@ -222,9 +223,8 @@ inline void MakeBoundary(std::mt19937& g, int w, int b, size_t M, size_t N,
   for (size_t i = 0; i < M; ++i) {
     rc[i] = uint8_t(rho[i / 32]);
     const unsigned r = g() % 8;
-    A0.geometry.WriteCode(
-        el, i, 0,
-        r == 0 ? 0 : uint32_t(1u | ((g() & 1) ? (1u << (w - 1)) : 0u)));
+    A0.geometry.WriteCode(el, i, 0,
+                          r == 0 ? 0 : 1u | ((g() & 1) ? (1u << (w - 1)) : 0u));
   }
   for (size_t i = 0; i < M; i += 32) A0.geometry.WriteCode(el, i, 0, 1);
   dx = RandomAct(g, N, K, 0, false, xw);

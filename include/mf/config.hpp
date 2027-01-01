@@ -64,15 +64,16 @@ inline constexpr bool kBuiltMf8a = MF_BUILT_MF8A != 0,
 // Whether a weight format (width, block) and an activation format (width 8:
 // MF8-A, 16: MF16-A) are in this build, and allowed by MF_WEIGHTS and MF_ACTS.
 constexpr bool Built(int w, int b) {
+  // A loop: constexpr in C++17, std::any_of is constexpr from C++20.
+  // NOLINTNEXTLINE(readability-use-anyofallof)
   for (const std::pair<int, int>& f : kBuiltWeights)
-    if (f.first == w && f.second == b)
-      return true;  // NOLINT(readability-use-anyofallof): constexpr in C++17,
-                    // std::any_of is constexpr from C++20
+    if (f.first == w && f.second == b) return true;
   return false;
 }
 // cppcheck-suppress duplicateValueTernary ; both are 1 in a build of both
 // activation formats, the function is for the builds that drop one
 constexpr bool BuiltActs(int width) {
+  // cppcheck-suppress duplicateValueTernary
   return width == 8 ? kBuiltMf8a : kBuiltMf16a;
 }
 constexpr bool Allowed(int w, int b) {

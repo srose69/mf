@@ -9,29 +9,13 @@
 // d = sum K_w K_x times mu, shifted by x: the weighting of BSMF (bsmf.cuh) is
 // the identity.
 //
-// MfwFormat<kWidth> (the weighting policy of the tile, as WeightFormat of
-// bsmf.cuh) has:
-//   kWideFold   S mu of an activation block can exceed int32 and is formed in
-//               64 bits; otherwise mu is folded into the weights of the block.
-//   kHalfSums   always false: no GEMV kernels read these weights yet.
-//   Weight()    returns acc + (d0 + 2 d1) ta, d0 and d1 the dot products of a
-//               block with the two planes of an MF8-A activation, ta the weight
-//               of the block: 1, or mu where it is folded.
-//
-// The bounds of the 32-bit partials, for K_w up to Kw and activation lattice
-// integers up to Kx per plane (MF8-A: |d0 + 2 d1| <= 32 Kw 182; MF16-A: a
-// pass is one plane of at most 127, 32 Kw 127):
-//   width     Kw        MF8-A sum    mu * sum     MF16-A sum    mu * sum
-//   4         127       7.4e5        1.1e7        5.2e5         7.7e6
-//   6, 8      1440      8.4e6        1.3e8        5.9e6         8.8e7
-//   16        131071    7.6e8        1.1e10       5.3e8         8.0e9
-// The sums of a block are below 2^31 for every width, and mu times the sum is
-// too up to width 8, where mu is folded into the weights (kMuFolded of the
-// tile). Width 16 forms S mu in 64 bits (a wide fold). The sums of a block are
-// then added to an Acc64 (MF8-A) or an Acc96 (MF16-A) after the shift by x
-// (and by 7 per plane pass), and the sum of a row stays below
-// Kw 182 15 2^15 2^20 for MF8-A, which is 2^63.4 for Kw = 131071: MF8-A with
-// width 16 takes an Acc96 as well (MfwAccumulator).
+// MfwKmax<kWidth, kQ>() is the largest lattice integer of the elements: it
+// bounds the dot product of a plane of the activations (act.cuh) with a block
+// of 32 and so how many planes one sum holds. T is 1, so the dot products are
+// added to the sums as they are. The sums of a block are then added to an
+// accumulator after the shift by x (and by 7 per plane): an Acc64 where the sum
+// of a row stays below 2^63 for every row of at most 2^20 elements
+// (MfwSumFits64), an Acc96 otherwise (MfwAccumulator).
 #ifndef MF_KERNELS_CUDA_FORMATS_MFW_CUH_
 #define MF_KERNELS_CUDA_FORMATS_MFW_CUH_
 
@@ -49,21 +33,34 @@
 
 namespace mf::cuda::kernels {
 
-template <int kWidth>
-struct MfwFormat {
-  static constexpr bool kWideFold = kWidth == 16;
-  static constexpr bool kHalfSums = false;
-
-  MF_DEVICE static int Weight(int acc, int d0, int d1, int ta) {
-    return acc + (d0 + (d1 << 1)) * ta;
+// Returns the largest lattice integer of the elements of width `kWidth` in
+// profile U, or in profile Q (the lattice of the header, up to 131071 at width
+// 16).
+template <int kWidth, bool kQ>
+constexpr long long MfwKmax() {
+  if constexpr (kQ) {
+    return kWidth == 4 ? 127 : kWidth == 16 ? 131071 : 1440;
+  } else {
+    return kWidth == 4 ? 8 : kWidth == 6 ? 42 : kWidth == 8 ? 182 : 48126;
   }
-};
+}
+
+// Returns whether the exact sum of a row of weights of `kWidth` bits (profile
+// Q or U) and activations of `kActBits` bits is below 2^63 for every row of the
+// kernels (at most 2^20 elements, 2^15 chunks): a chunk of 32 adds at most 32
+// Kw V 2^15 for V = K mu up to 721890 (MF16-A) or 2730 (MF8-A).
+template <int kWidth, int kActBits, bool kQ>
+constexpr bool MfwSumFits64() {
+  constexpr long long kMaxV = kActBits == 16 ? 721890 : 2730;
+  // Kw 32 V 2^15 2^15 < 2^63.
+  return MfwKmax<kWidth, kQ>() * kMaxV * 32 < (1LL << 33);
+}
 
 // Returns the type of the exact sum of a row of weights of `kWidth` bits and
-// activations of `kActBits` bits.
-template <int kWidth, int kActBits>
+// activations of `kActBits` bits: an Acc64 where it fits, an Acc96 otherwise.
+template <int kWidth, int kActBits, bool kQ>
 using MfwAccumulator =
-    std::conditional_t<kWidth == 16 || kActBits == 16, Acc96, Acc64>;
+    std::conditional_t<MfwSumFits64<kWidth, kActBits, kQ>(), Acc64, Acc96>;
 
 // The table of the lattice of profile Q that a CTA stages in shared memory:
 // K of every magnitude index (128 int16 values) for the widths 4, 6 and 8, and

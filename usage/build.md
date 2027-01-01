@@ -14,7 +14,7 @@ install package for `find_package(mf)`, and, through `pip`, the Python package
 | CMake | 3.24 or newer |
 | Generator | Ninja for the presets; any generator for a plain `cmake -S . -B build` |
 | C++ compiler | one that accepts C++23 and has 128-bit integers: GCC 13 or newer (the presets and CI use `g++-14`), Clang 18, Intel icpx 2026.3 |
-| CUDA (optional) | nvcc with a host compiler it accepts; the CUDA sources are built as C++20. The reference build uses CUDA 12.0 with `g++-12` as host compiler |
+| CUDA (optional) | CUDA Toolkit 12.0 or newer and nvcc with a host compiler it accepts. The CUDA sources are built as C++20. The reference build uses CUDA 12.0 with `g++-12` as host compiler |
 | OpenMP (optional) | found automatically; used by the CPU kernels and the decoders |
 | Python 3 with NumPy (optional) | only for the Python tests and the package |
 | PyTorch (optional) | only for `mf.torch` and its test |
@@ -107,11 +107,25 @@ cmake --build build/small
 ```
 
 A call that needs a format that is not built fails with `mf::NotBuiltError` in C++
-and `MF_ERROR_NOT_BUILT` in C. When the build has exactly one weight format, the
+and `MF_ERROR_NOT_BUILT` in C. `MF_WEIGHTS` restricts BSMF only: `none` removes
+all BSMF kernels, not the MFW kernels (MF4, MF6, MF8 and MF16, both profiles).
+`MF_ACTS` restricts the activation formats for both BSMF and MFW products.
+The header-only `mf::core` formats are not restricted by either option.
+See the [format availability matrix](cpp.md#format-availability).
+
+When the build has exactly one BSMF weight format, the
 targets `mf::mf` and `mf::shared` define `MF_WEIGHTS` for their consumers, and
 `MF_ACTS` likewise for one activation format; then a program holds that one
-kernel and no other (see [cpp.md](cpp.md)). The tests need every format; with a
-restricted build they are not defined and the configure says so.
+BSMF dispatch choice when both are selected (see [cpp.md](cpp.md)); this does
+not remove MFW kernels or the C interface from the shared library. These are C++
+type-name macros (`MF_WEIGHTS=Bsmf4B16`, `MF_ACTS=Mf16a`), not the CMake cache
+values (`MF_WEIGHTS=bsmf4_b16`, `MF_ACTS=mf16a`). CMake does not pass the cache
+values as compiler definitions; `CMAKE_ARGS` in a pip build sets the cache only.
+Neither target definition is attached to `mf::core` or used to compile libmf
+itself. Do not put CMake format names in `CXXFLAGS` as macro values.
+The numerical tests need every format; with a restricted build they are not
+defined and the configure says so. The install smoke test also runs in restricted
+builds when `MF_INSTALL=ON`, without sanitizers or mutations.
 
 ### The CUDA architecture
 
@@ -133,7 +147,7 @@ the headers. `mf/config.hpp` reads it.
 
 | Macro | Value |
 |---|---|
-| `MF_BUILT_WEIGHTS(X)` | an X-list `X(width, block)` of the weight formats with kernels |
+| `MF_BUILT_WEIGHTS(X)` | an X-list `X(width, block)` of the BSMF formats with kernels; empty for `MF_WEIGHTS=none`. It does not list MFW widths |
 | `MF_BUILT_MF8A`, `MF_BUILT_MF16A` | 1 if the kernels for that activation format are built |
 | `MF_BUILT_INTEL` | 1 if the AVX2 kernels are built; otherwise the CPU calls run the scalar reference |
 | `MF_BUILT_CUDA` | 1 if the CUDA kernels are built |
@@ -153,7 +167,9 @@ compiles the Intel kernels for AVX2 and FMA only, so the library, and a wheel,
 run on any x86-64 processor: one with AVX2 and FMA uses the Intel kernels, any
 other the scalar kernel. A native build may use more instructions (AVX-VNNI where the
 compiler has it) and is for the machine that built it; the run-time check does not
-cover them. `OMP_NUM_THREADS` sets the number of threads of the CPU kernels.
+cover them. Do not distribute a native build to other CPUs, even within x86-64;
+use `MF_NATIVE=OFF` for portable binaries. `OMP_NUM_THREADS` sets the number of
+threads of the CPU kernels.
 
 On the CUDA side the device is chosen per call (`mf_options.cuda_device` in C,
 `cudaSetDevice` in C++); `CUDA_VISIBLE_DEVICES` restricts which devices exist.
@@ -182,9 +198,25 @@ target_link_libraries(app PRIVATE mf::mf)        # or mf::shared, mf::core
 cmake -S . -B build -DCMAKE_PREFIX_PATH=/opt/mf
 ```
 
-The package finds OpenMP when the library was built with it, and the CUDA toolkit
-when it was built with CUDA; the CXX language must be enabled in the consuming
-project for the OpenMP dependency, also for a project that uses only the C API.
+The static target requires `CXX` in the consuming project and finds OpenMP and
+the CUDA toolkit when the archive was built with them. `find_package(mf)` loads
+this target by default when `CXX` is enabled. Otherwise it loads the shared
+and header-only targets. To use only the shared target, choose `COMPONENTS shared`:
+
+```cmake
+project(app LANGUAGES C)
+find_package(mf REQUIRED COMPONENTS shared)
+add_executable(app main.c)
+target_link_libraries(app PRIVATE mf::shared)
+```
+
+A CUDA build of the shared library needs its CUDA runtime at run time. The
+consuming C project does not need to find the CUDA toolkit at configure time.
+`COMPONENTS shared` does not search for OpenMP or the CUDA toolkit, even in a
+C++ project. `COMPONENTS core` likewise loads only the shared and header-only
+targets; `COMPONENTS static` explicitly requests the static target and fails
+if the project has not enabled `CXX`. The install smoke test checks these cases
+with dependency discovery disabled for shared and core consumers.
 A project in the same tree can use `add_subdirectory` or `FetchContent` instead:
 the three targets are defined and the tests, benchmarks and install rules are off.
 
@@ -203,10 +235,16 @@ pip install ".[test]"            # with pytest
 The wheel on PyPI is built in the `manylinux_2_28` image with GCC 14 and CUDA
 12.0 and repaired with `auditwheel` (it carries its own `libgomp` and statically
 linked GCC C++ runtime), so it runs
-on Linux distributions with glibc 2.28 or newer. The sdist builds the package
-on the machine that installs it.
+on Linux distributions with glibc 2.26 or newer for the published 3.0.1 wheel
+(tagged `manylinux_2_26_x86_64.manylinux_2_28_x86_64`). The build image version
+is not necessarily the minimum glibc version in the repaired wheel's tag.
+The sdist builds the package
+on the machine that installs it. Prebuilt wheels are provided for Linux x86-64,
+not macOS or Windows; on those platforms pip needs a source build and a suitable
+toolchain (in particular, C++23 and 128-bit integers), not just Python.
 
-Requirements: Python 3.9 or newer, NumPy 1.22 or newer (installed by pip), CMake
+Runtime requirements: Python 3.9 or newer and NumPy 1.22 or newer (installed by
+pip). A source build also needs CMake
 3.24 or newer and a C++ compiler (pip installs `scikit-build-core` and, if
 needed, CMake in its build environment). The build is configured by the
 environment:
@@ -216,10 +254,21 @@ environment:
 | `CXX` | the C++ compiler (the presets are not used by pip) |
 | `CUDACXX` | the CUDA compiler (nvcc); without a working one the wheel has no CUDA |
 | `CUDAHOSTCXX` | the host compiler of nvcc |
-| `CMAKE_ARGS` | extra `-D` options, for example `-DMF_CUDA=OFF`, `-DCMAKE_CUDA_ARCHITECTURES="61;86"`, `-DMF_WEIGHTS=...` |
+| `CMAKE_ARGS` | extra CMake cache `-D` options, for example `-DMF_CUDA=OFF`, `-DCMAKE_CUDA_ARCHITECTURES="61;86"`, `-DMF_WEIGHTS=bsmf4_b16` (not the C++ type name) |
 
-The wheel is configured with `MF_NATIVE=OFF` (AVX2 and FMA baseline, checked at
-run time), no tests, no benchmarks and no install package. A CUDA wheel links the
+scikit-build-core appends `CMAKE_ARGS` after the definitions in
+`pyproject.toml`, so an explicit MF `-D` there overrides a package default.
+For example, `-DCMAKE_DISABLE_FIND_PACKAGE_OpenMP=ON` disables OpenMP in a
+source wheel too. The backend manages `CMAKE_BUILD_TYPE` and
+`CMAKE_INSTALL_PREFIX` itself; they are not supported `CMAKE_ARGS` overrides.
+For a debug wheel use pip's `--config-settings=cmake.build-type=Debug` instead.
+`Python3_EXECUTABLE` selects the numerical-test interpreter
+only if `MF_BUILD_TESTS=ON`; it does not choose the Python interpreter running
+pip or change the wheel's Python tag. Check the configure output when overriding
+defaults; the pip build does not use the CMake presets.
+
+By default the wheel is configured with `MF_NATIVE=OFF` (AVX2 and FMA baseline,
+checked at run time), no tests, no benchmarks and no install package. A CUDA wheel links the
 static CUDA runtime, so it needs the NVIDIA driver but no toolkit on the machine
 that runs it. A CPU-only wheel, as built in the project's CI:
 
@@ -235,8 +284,8 @@ source checkout.
 
 | Target | Content |
 |---|---|
-| `mf` | static library `libmf.a` |
+| `mf` | static library `libmf.a`, alias `mf::mf` |
 | `mf_shared` | `libmf.so`, alias `mf::shared` |
-| `mf_core` | the interface target `mf::core` |
+| `mf_core` | header-only interface target, alias `mf::core` |
 | `check` | with tests on: runs the tests whose inputs changed since their last success ([testing.md](testing.md)) |
 | test and benchmark programs | `build/<preset>/tests/` and `build/<preset>/bench/` |

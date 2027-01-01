@@ -74,7 +74,7 @@ Options ParseOptions(int argc, char** argv) {
       options.mfw = true;
       options.widths = {4, 6, 8, 16};
     } else if (std::strcmp(a, "8") == 0 || std::strcmp(a, "16") == 0) {
-      options.act_bits = std::atoi(a);
+      options.act_bits = a[0] == '8' ? 8 : 16;
     } else if (std::strncmp(a, "w=", 2) == 0) {
       options.widths = ParseList(a + 2);
     } else if (std::strncmp(a, "b=", 2) == 0) {
@@ -84,9 +84,12 @@ Options ParseOptions(int argc, char** argv) {
     } else if (std::strncmp(a, "m=", 2) == 0) {
       options.rows = ParseList(a + 2);
     } else {
-      std::fprintf(stderr,
-                   "usage: bench_cuda [8|16] [A] [T] [mfw] [w=LIST] [b=LIST] "
-                   "[n=LIST] [m=LIST]\n");
+      (void)std::fprintf(
+          stderr,
+          "usage: bench_cuda [8|16] [A] [T] [mfw] [w=LIST] [b=LIST] "
+          "[n=LIST] [m=LIST]\n");
+      // The options are read before any thread starts.
+      // NOLINTNEXTLINE(concurrency-mt-unsafe)
       std::exit(2);
     }
   }

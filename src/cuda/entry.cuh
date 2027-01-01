@@ -32,16 +32,21 @@ inline unsigned Fit32(size_t value, const char* what) {
 
 // Returns the arguments of the kernels for a product.
 inline kernels::Args KernelArgs(const DeviceWeights& w, const DeviceActs& x,
-                                int ko, DeviceResult& y, const Options& opt) {
+                                int ko, DeviceResult& y, const Options& opt,
+                                const int8_t* planes) {
   kernels::Args g{};
   g.elements = w.Elem();
   g.relative_codes = w.Relcode();
   g.row_codes = w.Rowcode();
   g.element_stride = Fit32(w.ElementStride(), "a row of the weights");
   g.relative_stride = Fit32(w.RelativeStride(), "the relative codes of a row");
-  g.plane0 = x.Planes();
-  g.plane1 = x.Planes() + x.Plane();
-  g.plane_stride = Fit32(x.Plane(), "the plane of the activations");
+  // Only the GEMV kernels read the planes; the tile reads the packed codes. An
+  // object without planes (borrowed codes) has the tile for every token.
+  g.plane0 = planes;
+  g.plane1 = g.plane0 != nullptr ? g.plane0 + x.Plane() : nullptr;
+  g.plane_stride = g.plane0 != nullptr
+                       ? Fit32(x.Plane(), "the plane of the activations")
+                       : 0;
   g.act_scales = x.Scales();
   g.act_scale_stride = Fit32(x.ScaleStride(), "a row of the scale bytes");
   g.cols = Fit32(w.Cols(), "the row length");
@@ -60,6 +65,8 @@ inline kernels::Args KernelArgs(const DeviceWeights& w, const DeviceActs& x,
   g.lattice = w.Lattice();
   g.dependency_mask = 0;
   g.ctas = opt.ctas;
+  g.act_codes = x.Codes();
+  g.act_code_stride = Fit32(x.CodeStride(), "a row of packed activations");
 #ifdef MF_PROBE_COUNT
   g.probe = ProbeCounters();
 #endif
@@ -69,10 +76,23 @@ inline kernels::Args KernelArgs(const DeviceWeights& w, const DeviceActs& x,
 template <int kWidth, int kBlock, int kActBits, bool kQ>
 void GemmCuda(const DeviceWeights& w, const DeviceActs& x, int ko,
               DeviceResult& y, const Options& opt) {
-  const kernels::Args args = KernelArgs(w, x, ko, y, opt);
+  const unsigned tokens = static_cast<unsigned>(x.Rows());
+  const unsigned gemv =
+      kQ || opt.tile_only ? 0 : kernels::GemvTokens<kWidth, kBlock>(tokens);
+  if (x.Codes() == nullptr && gemv != tokens) {
+    throw std::invalid_argument(
+        "mf::cuda::Gemm: the tile reads the packed codes of the activations; "
+        "activations borrowed as planes serve only the GEMV kernels");
+  }
+  const int8_t* planes = gemv != 0 ? x.Planes(opt.stream) : nullptr;
+  if (x.Codes() == nullptr && planes == nullptr) {
+    throw std::invalid_argument("mf::cuda::Gemm: missing activation planes");
+  }
+  const bool tile_only = opt.tile_only || (gemv != 0 && planes == nullptr);
+  const kernels::Args args = KernelArgs(w, x, ko, y, opt, planes);
   y.ko = ko;
   kernels::Gemm<kWidth, kBlock, kActBits, kQ>(
-      args, x.Rows(), opt.rows_per_warp, opt.tile_only, opt.stream,
+      args, x.Rows(), opt.rows_per_warp, tile_only, opt.stream,
       opt.index_limit != 0 ? opt.index_limit : kernels::kIndexLimit);
 }
 
@@ -84,8 +104,12 @@ inline kernels::Args KernelArgs(const DeviceMfw& w, const DeviceActs& x, int ko,
   kernels::Args g{};
   g.elements = w.Elem();
   g.element_stride = Fit32(w.ElementStride(), "a row of the weights");
-  g.plane0 = x.Planes();
-  g.plane1 = x.Planes() + x.Plane();
+  g.plane0 = x.Planes(opt.stream);
+  if (g.plane0 == nullptr) {
+    throw std::invalid_argument(
+        "mf::cuda::GemmMfw: borrowed packed codes need materialized planes");
+  }
+  g.plane1 = g.plane0 + x.Plane();
   g.plane_stride = Fit32(x.Plane(), "the plane of the activations");
   g.act_scales = x.Scales();
   g.act_scale_stride = Fit32(x.ScaleStride(), "a row of the scale bytes");

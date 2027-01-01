@@ -949,7 +949,8 @@ __global__ void __launch_bounds__(256) KGemmWide(const KArgs a) {
 namespace detail {
 // K splits so that grid.x * grid.y * nsplit >= 4 blocks per SM, each split >=
 // 16 chunks (512 elements).
-inline void PlanSplit(KArgs& a, size_t blocks, size_t nbk, int& nsplit) {
+inline void PlanSplit(KArgs& a, size_t blocks, size_t nbk, int& nsplit,
+                      cudaStream_t st) {
   const size_t nch = a.Kp >> 5, outs = size_t(a.M) * a.N;
   const size_t want = (4 * size_t(SmCount()) + blocks - 1) / blocks;
   const size_t maxs = std::max<size_t>(1, nch / 16);
@@ -963,14 +964,14 @@ inline void PlanSplit(KArgs& a, size_t blocks, size_t nbk, int& nsplit) {
   }
   a.cps = uint32_t(cps);
   nsplit = int(ns);
-  a.ws = ns > 1 ? Workspace(ns * outs * 16) : nullptr;
+  a.ws = ns > 1 ? Workspace(ns * outs * 16, st) : nullptr;
 }
 template <class Kern>
 inline void LaunchTile(KArgs a, Kern kern, unsigned tm, unsigned tn,
                        cudaStream_t st) {
   const size_t gx = (a.N + tn - 1) / tn, gy = (a.M + tm - 1) / tm;
   int nsplit = 1;
-  PlanSplit(a, gx * gy, a.block ? a.block / 32 : 1, nsplit);
+  PlanSplit(a, gx * gy, a.block ? a.block / 32 : 1, nsplit, st);
   const dim3 grid{unsigned(gx), unsigned(gy), unsigned(nsplit)};
   kern<<<grid, 256, 0, st>>>(a);
   MF_CUDA_CHECK(cudaGetLastError());
@@ -983,9 +984,12 @@ inline void LaunchTile(KArgs a, Kern kern, unsigned tm, unsigned tn,
 template <int kSb>
 inline void PrepB(KArgs& a, cudaStream_t st) {
   const size_t ng = a.Kp >> 5, items = size_t(a.N) * ng;
-  a.bp = PrepBuffer(items * kSb * 32);
+  a.bp = PrepBuffer(items * kSb * 32, st);
+  // The kernel that fills a buffer writes it through the const view.
+  // NOLINTBEGIN(cppcoreguidelines-pro-type-const-cast)
   KPrepB<kSb><<<unsigned((items + 255) / 256), 256, 0, st>>>(
       a, const_cast<uint32_t*>(a.bp));
+  // NOLINTEND(cppcoreguidelines-pro-type-const-cast)
   MF_CUDA_CHECK(cudaGetLastError());
 }
 // KGemm64 launch: dynamic shared memory for the double-buffered slice tiles,
@@ -1008,7 +1012,7 @@ inline void LaunchTile64(KArgs a, cudaStream_t st) {
     cps = nck;
   }
   a.cps = uint32_t(cps);
-  a.ws = ns > 1 ? Workspace(ns * outs * 16) : nullptr;
+  a.ws = ns > 1 ? Workspace(ns * outs * 16, st) : nullptr;
   const dim3 grid{unsigned(gx), unsigned(gy), unsigned(ns)};
   kern<<<grid, 256, smem, st>>>(a);
   MF_CUDA_CHECK(cudaGetLastError());
@@ -1051,7 +1055,7 @@ inline void LaunchPp(KArgs a, cudaStream_t st) {
   const size_t nck = (size_t(a.ng) + 1) / 2;
   const size_t wordsA = rowsA / 64 * nck * kSa * 1024,
                wordsB = rowsB / 64 * nck * kSb * 1024;
-  uint32_t* buf = PrepBuffer((wordsA + wordsB) * 4);
+  uint32_t* buf = PrepBuffer((wordsA + wordsB) * 4, st);
   a.nck = uint32_t(nck);
   a.ap = buf;
   a.bq = buf + wordsA;
@@ -1075,7 +1079,7 @@ inline void LaunchPp(KArgs a, cudaStream_t st) {
     cps = nck;
   }
   a.cps = uint32_t(cps);
-  a.ws = ns > 1 ? Workspace(ns * outs * 16) : nullptr;
+  a.ws = ns > 1 ? Workspace(ns * outs * 16, st) : nullptr;
   const dim3 grid{unsigned(gx), unsigned(gy), unsigned(ns)};
   kern<<<grid, 256, smem, st>>>(a);
   MF_CUDA_CHECK(cudaGetLastError());
@@ -1108,7 +1112,7 @@ inline void LaunchPpb(KArgs a, cudaStream_t st) {
   const size_t wordsA = rowsA / 64 * nck * kSa * 1024,
                wordsB = rowsB / 64 * nck * kSb * 1024;
   const size_t slA = rowsA * a.nblk, slB = rowsB * a.nblk;
-  uint32_t* buf = PrepBuffer((wordsA + wordsB + slA + slB) * 4);
+  uint32_t* buf = PrepBuffer((wordsA + wordsB + slA + slB) * 4, st);
   a.nck = uint32_t(nck);
   a.ap = buf;
   a.bq = buf + wordsA;
@@ -1121,10 +1125,16 @@ inline void LaunchPpb(KArgs a, cudaStream_t st) {
       a, 0, buf, uint32_t(rowsA));
   KPrep<kSb><<<unsigned((rowsB * 2 * nck + 255) / 256), 256, 0, st>>>(
       a, 1, buf + wordsA, uint32_t(rowsB));
+  // The kernel that fills a buffer writes it through the const view.
+  // NOLINTBEGIN(cppcoreguidelines-pro-type-const-cast)
   KPrepScales<<<unsigned((slA + 255) / 256), 256, 0, st>>>(
       a, 0, const_cast<int32_t*>(a.sal), uint32_t(rowsA));
+  // NOLINTEND(cppcoreguidelines-pro-type-const-cast)
+  // The kernel that fills a buffer writes it through the const view.
+  // NOLINTBEGIN(cppcoreguidelines-pro-type-const-cast)
   KPrepScales<<<unsigned((slB + 255) / 256), 256, 0, st>>>(
       a, 1, const_cast<int32_t*>(a.sbl), uint32_t(rowsB));
+  // NOLINTEND(cppcoreguidelines-pro-type-const-cast)
   MF_CUDA_CHECK(cudaGetLastError());
   const size_t smem =
       size_t(2) * 16 * 4 * (size_t(kSa) * kTm + size_t(kSb) * kTn);
@@ -1148,7 +1158,7 @@ inline void LaunchPpb(KArgs a, cudaStream_t st) {
     cps = nck;
   }
   a.cps = uint32_t(cps);
-  a.ws = ns > 1 ? Workspace(ns * outs * 16) : nullptr;
+  a.ws = ns > 1 ? Workspace(ns * outs * 16, st) : nullptr;
   const dim3 grid{unsigned(gx), unsigned(gy), unsigned(ns)};
   kern<<<grid, 256, smem, st>>>(a);
   MF_CUDA_CHECK(cudaGetLastError());

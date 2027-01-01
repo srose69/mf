@@ -40,7 +40,9 @@ struct TableRowScale {
 };
 
 struct UnitRowScale {
-  MF_DEVICE static uint32_t Of(const Args&, unsigned) { return 1u; }
+  MF_DEVICE static uint32_t Of(const Args& /*unused*/, unsigned /*unused*/) {
+    return 1u;
+  }
 };
 
 // The products |acc| Q |mt| of the outputs of one thread in a scale block:
@@ -54,7 +56,7 @@ struct BlockProducts {
 template <int kRows, class Accumulator>
 MF_DEVICE void FindScaleBytes(const Args& args,
                               const Accumulator (&acc)[kRows][4],
-                              const uint32_t (&row_scale)[kRows], int block,
+                              const RowTensor (&row_tensor)[kRows], int block,
                               const TileOrigin& tile, int tid,
                               unsigned (*block_scale)[64],
                               BlockProducts& products) {
@@ -66,15 +68,17 @@ MF_DEVICE void FindScaleBytes(const Args& args,
     MF_UNROLL
     for (int ii = 0; ii < 2; ++ii) {
       const int i = 2 * block + ii;
-      products.p[ii][j] = ScaleOutput(args, acc[i][j], row_scale[i]);
-      const bool in_range = tile.col0 + tx + 16 * j < tile.tokens;
+      products.p[ii][j] = ScaleOutput(acc[i][j], row_tensor[i]);
+      const bool in_range =
+          tile.col0 + tx + static_cast<unsigned>(16 * j) < tile.tokens;
       if (in_range && IsGreater(products.p[ii][j].magnitude, key)) {
         key = products.p[ii][j].magnitude;
       }
     }
     uint32_t byte = ScaleByteNeeded(key, args.tensor_exponent + 3);
     byte = max(byte, __shfl_xor_sync(0xFFFFFFFFu, byte, 16));
-    if ((tid & 16) == 0) atomicMax(&block_scale[block][tx + 16 * j], byte);
+    if ((tid & 16) == 0)
+      atomicMax(&block_scale[block][tx + static_cast<unsigned>(16 * j)], byte);
   }
 }
 
@@ -89,21 +93,24 @@ MF_DEVICE void RoundAndStore(const Args& args,
                              const BlockProducts& products,
                              unsigned (*block_scale)[64],
                              uint16_t (*stage)[64][kStagePad]) {
-  const unsigned tx = static_cast<unsigned>(tid) & 15, ty = tid >> 4;
+  const unsigned tx = static_cast<unsigned>(tid) & 15,
+                 ty = static_cast<unsigned>(tid >> 4);
   uint16_t(*y)[kStagePad] = stage[block & 1];
   MF_UNROLL
   for (int j = 0; j < 4; ++j) {
-    const unsigned column = tile.col0 + tx + 16 * j;
-    const uint32_t scale_byte = block_scale[block][tx + 16 * j];
+    const unsigned column = tile.col0 + tx + static_cast<unsigned>(16 * j);
+    const uint32_t scale_byte =
+        block_scale[block][tx + static_cast<unsigned>(16 * j)];
     MF_UNROLL
     for (int ii = 0; ii < 2; ++ii) {
       const int i = 2 * block + ii;
-      const unsigned row = tile.row0 + ty + 16 * i;
+      const unsigned row = tile.row0 + ty + static_cast<unsigned>(16 * i);
       const bool valid = row < args.rows && column < tile.tokens;
-      y[tx + 16 * j][ty + 16 * ii] =
-          valid
-              ? RoundMf16A(products.p[ii][j], args.tensor_exponent, scale_byte)
-              : uint16_t{0};
+      y[tx + static_cast<unsigned>(16 * j)]
+       [ty + static_cast<unsigned>(16 * ii)] =
+           valid
+               ? RoundMf16A(products.p[ii][j], args.tensor_exponent, scale_byte)
+               : uint16_t{0};
       if (valid && args.exact_hi != nullptr) {
         StoreOutput<true>(args, row * args.out_stride + column, acc[i][j],
                           row_scale[i]);
@@ -113,11 +120,15 @@ MF_DEVICE void RoundAndStore(const Args& args,
   __syncthreads();
   const unsigned t = static_cast<unsigned>(tid);
   const unsigned token = tile.col0 + (t >> 2), q = t & 3;
-  const unsigned first_row = tile.row0 + 32 * block + 8 * q;
+  const unsigned first_row =
+      tile.row0 + static_cast<unsigned>(32 * block) + 8 * q;
   if (token < tile.tokens && first_row < args.rows) {
+    // The offset stays far below 2^32: a 32-bit multiply is enough.
+    // NOLINTBEGIN(bugprone-implicit-widening-of-multiplication-result)
     *reinterpret_cast<uint4*>(args.codes + token * args.code_stride +
                               first_row) =
         *reinterpret_cast<const uint4*>(&y[t >> 2][8 * q]);
+    // NOLINTEND(bugprone-implicit-widening-of-multiplication-result)
   }
 }
 
@@ -132,20 +143,25 @@ MF_DEVICE void EpilogueMf16a(const Args& args,
                              unsigned (*block_scale)[64],
                              uint16_t (*stage)[64][kStagePad]) {
   static_assert(kOutputIsMf16a, "the MF16-A epilogue");
-  uint32_t row_scale[kRows];  // Q of the rows, 0 past the last one.
+  uint32_t row_scale[kRows];    // Q of the rows, 0 past the last one.
+  RowTensor row_tensor[kRows];  // Q mt of the rows.
   MF_UNROLL
   for (int i = 0; i < kRows; ++i) {
-    const unsigned row = tile.row0 + (static_cast<unsigned>(tid) >> 4) + 16 * i;
+    const unsigned row = tile.row0 + (static_cast<unsigned>(tid) >> 4) +
+                         static_cast<unsigned>(16 * i);
     row_scale[i] = row < args.rows ? RowScale::Of(args, row) : 0u;
+    row_tensor[i] = RowTensorOf(args, row_scale[i]);
   }
   MF_UNROLL
   for (int block = 0; block < kRows / 2; ++block) {
+    // Filled by the call below.
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
     BlockProducts products;
-    FindScaleBytes(args, acc, row_scale, block, tile, tid, block_scale,
+    FindScaleBytes(args, acc, row_tensor, block, tile, tid, block_scale,
                    products);
     __syncthreads();
     const unsigned column = tile.col0 + static_cast<unsigned>(tid);
-    const unsigned first_row = tile.row0 + 32 * block;
+    const unsigned first_row = tile.row0 + static_cast<unsigned>(32 * block);
     if (tid < 64 && column < tile.tokens && first_row < args.rows) {
       StoreScaleByte(args, column, first_row / 32, block_scale[block][tid]);
     }

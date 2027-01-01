@@ -89,7 +89,7 @@ struct BlockPos {
   size_t row;
   size_t block;
   size_t first;  // Index of the first element of the block.
-  int lane;
+  unsigned lane;
   bool valid;  // False for a warp past the last block.
 };
 
@@ -98,8 +98,10 @@ MF_DEVICE BlockPos BlockOfWarp(size_t rows, size_t cols) {
   const size_t warp =
       (static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x) / 32;
   const size_t blocks = cols / 32;
+  // Filled by the call below.
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
   BlockPos pos;
-  pos.lane = static_cast<int>(threadIdx.x & 31);
+  pos.lane = threadIdx.x & 31;
   pos.valid = warp < rows * blocks;
   pos.row = pos.valid ? warp / blocks : 0;
   pos.block = pos.valid ? warp % blocks : 0;
@@ -203,7 +205,8 @@ __global__ void EncodeMf8a(const void* x, size_t rows, size_t cols, int kx,
   codes[pos.row * strides.code_bytes + pos.block * 32 + pos.lane] =
       static_cast<uint8_t>(m | ((parts.negative && m > 0) ? 0x80 : 0));
   if (pos.lane == 0) {
-    scales[pos.row * strides.scale_bytes + pos.block] = byte;
+    scales[pos.row * strides.scale_bytes + pos.block] =
+        static_cast<uint8_t>(byte);
   }
 }
 
@@ -225,7 +228,7 @@ struct Split {
 // it): mant 2^e is the same number.
 MF_DEVICE Split Normalize53(const Parts& parts) {
   if (parts.mantissa == 0) return Split{0, 0};
-  const int shift = 53 - (32 - __clz(parts.mantissa));
+  const int shift = 53 - (32 - __clz(static_cast<int>(parts.mantissa)));
   const long long mant = static_cast<long long>(parts.mantissa) << shift;
   return Split{parts.negative ? -mant : mant, parts.exponent - shift};
 }

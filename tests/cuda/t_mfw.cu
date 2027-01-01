@@ -263,9 +263,9 @@ int main(int argc, char** argv) {
   Selection& selection = Selected();
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
-    if (a.rfind("shape=", 0) == 0)
+    if (a.starts_with("shape="))
       selection.shape = a.substr(6);
-    else if (a.rfind("width=", 0) == 0)
+    else if (a.starts_with("width="))
       selection.width = Number(a.substr(6));
     else if (a == "profile=u" || a == "profile=q")
       selection.profile = a == "profile=q";

@@ -1,0 +1,49 @@
+name: Work / roadmap task
+description: Track work when you start, or propose a feature, kernel or optimization.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Open this issue when you take on the work so other contributors can see it.
+        Search existing issues and pull requests first; if one already covers the
+        task, comment there instead. A short initial description is enough.
+
+        Use a title such as `[noarch] MF tensor Python bindings` or
+        `[CUDA/sm_80] MFW GEMV kernels`.
+  - type: dropdown
+    id: status
+    attributes:
+      label: Work status
+      options:
+        - Starting / already working on this
+        - Proposal / not started
+    validations:
+      required: true
+  - type: input
+    id: architecture
+    attributes:
+      label: Architecture / scope
+      description: Use noarch for common code; otherwise name the architecture and ISA or device. Include all affected targets.
+      placeholder: noarch; x86-64 / AVX-VNNI; AArch64 / I8MM; CUDA / sm_80
+    validations:
+      required: true
+  - type: input
+    id: roadmap
+    attributes:
+      label: TODO item
+      description: Name the exact TODO section and bullet, with a link if possible. Use N/A for work outside the roadmap.
+      placeholder: "CUDA — GEMV kernels for profile Q and for MF weights without blocks"
+    validations:
+      required: true
+  - type: textarea
+    id: work
+    attributes:
+      label: Work to take on
+      description: What needs to change, why, and which part you will implement if the TODO item is broader.
+    validations:
+      required: true
+  - type: textarea
+    id: approach
+    attributes:
+      label: Approach / open questions
+      description: Relevant code, intended implementation or design questions. This can be filled in as work develops.

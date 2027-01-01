@@ -160,9 +160,11 @@ void ProductCase(const Case& c, std::mt19937& g) {
               "%s w=%d xw=%d b=%zu q=%d profile_q=%d variant=%d pos=%zu: "
               "weight code %lld kappa row %lld x activation code %lld",
               x.first, kW, c.xw, b, c.q, int(c.profile_q), c.variant, p,
-              (long long)(x.second / int64_t(N)) % (long long)ncodes,
-              (long long)(x.second / int64_t(N)) / (long long)ncodes,
-              (long long)(first + size_t(x.second % int64_t(N))));
+              static_cast<long long>(x.second / int64_t(N)) %
+                  static_cast<long long>(ncodes),
+              static_cast<long long>(x.second / int64_t(N)) /
+                  static_cast<long long>(ncodes),
+              static_cast<long long>(first + size_t(x.second % int64_t(N))));
 }
 }  // namespace
 

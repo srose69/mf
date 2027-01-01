@@ -295,7 +295,7 @@ void HeaderChecks() {
     return h;
   };
   bool ok = true;
-  for (const float t : {float(NAN), float(INFINITY)}) {
+  for (const float t : {NAN, INFINITY}) {
     const auto h = patched(16, &t, 4);
     ok &= rejects([&] { ParseBsmf(h.data(), h.size()); }, "header");
   }
@@ -352,13 +352,13 @@ void HeaderChecks() {
   {
     const BsmfGeometry longest(4, 32, 1, kMaxCols, Profile::kU, Layout::kDword);
     const auto ok1 = BlankBsmf(longest, 9, 1.0f, nullptr);
-    bool ok = true;
+    bool parses = true;
     try {
       ParseBsmf(ok1.data(), ok1.size());
     } catch (...) {
-      ok = false;
+      parses = false;
     }
-    MF_EXPECT(ok, "ParseBsmf rejects the longest row");
+    MF_EXPECT(parses, "ParseBsmf rejects the longest row");
   }
   auto da = RandomTensor(g, 5, 96, 6, 16),
        dx = RandomAct(g, 3, 96, 0, false, 8),
@@ -381,12 +381,12 @@ void HeaderChecks() {
     const auto d =
         w == 8 ? EncodeMf8a(z.data(), 2, 32) : EncodeMf16a(z.data(), 2, 32);
     const ActView X = ParseAct(d.data(), d.size());
-    bool ok = X.kx == 0 && X.w == w;
+    bool zeros = X.kx == 0 && X.w == w;
     for (size_t i = 0; i < 2; ++i) {
-      for (size_t k = 0; k < 32; ++k) ok &= X.Code(i, k) == 0;
-      ok &= X.scale[i * X.sstride] == 0;
+      for (size_t k = 0; k < 32; ++k) zeros &= X.Code(i, k) == 0;
+      zeros &= X.scale[i * X.sstride] == 0;
     }
-    MF_EXPECT(ok, "the MF%d-A encoder on zero activations", w);
+    MF_EXPECT(zeros, "the MF%d-A encoder on zero activations", w);
   }
 }
 }  // namespace

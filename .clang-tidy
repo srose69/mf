@@ -16,6 +16,7 @@
 #   implicit bool conversion          pointers and masks are tested as conditions
 #   recursion                         the pairwise sum is recursive by definition
 #   include-cleaner                   the headers include what they use; it does not know the CUDA and OpenMP headers
+#   use-std-print                     the sources are C++20 (C++17 under nvcc 12.0), std::print is C++23
 #   do-while                          the statement macros (MF_CUDA_CHECK, CHECK) are do-while (0)
 Checks: >
   bugprone-*,
@@ -42,6 +43,7 @@ Checks: >
   -cppcoreguidelines-macro-to-enum,
   -modernize-macro-to-enum,
   -modernize-use-auto,
+  -modernize-use-std-print,
   -readability-avoid-nested-conditional-operator,
   -modernize-use-trailing-return-type,
   -readability-identifier-length,

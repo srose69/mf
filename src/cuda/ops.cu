@@ -15,13 +15,9 @@ namespace {
 
 namespace kn = mf::cuda::kernels;
 
-// The exponent kx - h of the values of a tensor of `width` bits.
-int ValueExponent(const ActRef& t) { return t.kx - (t.width == 16 ? 16 : 5); }
-
-kn::Operand OperandOf(const ActRef& t) {
-  return kn::Operand{static_cast<const uint8_t*>(t.codes), t.scales,
-                     detail::StridesOf(t), ValueExponent(t)};
-}
+using detail::CheckOperands;
+using detail::OperandOf;
+using detail::ValueExponent;
 
 // Launches the kernel of the operation for the widths of the operands.
 template <kn::Operation kOperation>
@@ -32,7 +28,7 @@ void Launch(const ActRef& a, const ActRef& b, ActRef& y, int base, int ko,
   uint8_t* codes = static_cast<uint8_t*>(y.codes);
   const kn::Operand x = OperandOf(a), z = OperandOf(b);
 #define MF_LAUNCH_(BITS_A, BITS_B)                                     \
-  if (a.width == BITS_A && b.width == BITS_B) {                        \
+  if (a.width == (BITS_A) && b.width == (BITS_B)) {                    \
     kn::BinaryActs<BITS_A, BITS_B, kOperation>                         \
         <<<blocks, kn::kCodecThreads, 0, stream>>>(                    \
             x, z, a.rows, a.cols, base, ko, codes, y.scales, strides); \
@@ -44,19 +40,6 @@ void Launch(const ActRef& a, const ActRef& b, ActRef& y, int base, int ko,
 #undef MF_LAUNCH_
   MF_CUDA_CHECK(cudaGetLastError());
   y.kx = ko;
-}
-
-void CheckOperands(const ActRef& a, const ActRef& b, const ActRef& y,
-                   const char* who) {
-  detail::CheckTensor(a, who);
-  detail::CheckTensor(b, who);
-  if (a.rows != b.rows || a.cols != b.cols || y.rows != a.rows ||
-      y.cols != a.cols || y.width != 16 || y.codes == nullptr ||
-      y.scales == nullptr) {
-    throw std::invalid_argument(
-        std::string(who) +
-        ": the operands and the MF16-A result have the same rows x cols");
-  }
 }
 
 }  // namespace

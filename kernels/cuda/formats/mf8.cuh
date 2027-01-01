@@ -52,7 +52,7 @@ struct Elem<8, ProfileU> {
   static constexpr int kPlanes = 2;
   static constexpr int kPlaneShift = 1;
 
-  MF_DEVICE static void Load(const uint8_t* chunk, const int16_t*,
+  MF_DEVICE static void Load(const uint8_t* chunk, const int16_t* /*unused*/,
                              uint32_t (&w)[16]) {
     uint32_t words[8];
     LoadGlobalWords<8>(chunk, words);

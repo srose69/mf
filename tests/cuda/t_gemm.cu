@@ -11,6 +11,7 @@
 // own stream. Run on one device: CUDA_VISIBLE_DEVICES=<id>. Mutation runs (each
 // must fail): tests/README.md.
 #include <cstdio>
+#include <cstdlib>
 #include <initializer_list>
 #include <map>
 #include <mutex>
@@ -152,9 +153,9 @@ void CheckAOut(const char* tag, int w, int b, size_t M, size_t N, size_t K,
   cuda::DeviceResult dy(dw, dx, Output::kMf16a, true);
   // rows per warp R (0: the tuned value) of the GEMV kernels for N <= 8, and
   // the GEMM tile at every N
-  for (int rf = 0; rf < 6; ++rf) {
+  for (int rf = 0; rf < 7; ++rf) {
     const int R = rf >= 1 && rf <= 3 ? 1 << (rf - 1) : 0;
-    const bool tile = rf == 4;
+    const bool tile = rf == 4 || rf == 6;
     if (rf >= 1 && rf <= 3 && (N > 8 || (rf == 3 && N > 4))) continue;
     Fill(dy);
     cuda::Options o;
@@ -162,7 +163,18 @@ void CheckAOut(const char* tag, int w, int b, size_t M, size_t N, size_t K,
     o.tile_only = tile;
     if (rf == 5)
       o.index_limit = SmallLimit(dw, dx, dy);  // rf 5: cut into pieces
-    Run(dw, dx, ko, dy, o);
+    // The kernel arguments are not const.
+    // NOLINTBEGIN(cppcoreguidelines-pro-type-const-cast)
+    if (rf == 6) {
+      // Borrowed codes: no planes, so the tile takes every token.
+      const cuda::DeviceActs borrowed = cuda::DeviceActs::BorrowCodes(
+          dx.Codes(), const_cast<uint8_t*>(dx.Scales()), dx.Rows(), dx.Cols(),
+          dx.CodeStride(), dx.ScaleStride(), dx.Kx(), dx.Width());
+      // NOLINTEND(cppcoreguidelines-pro-type-const-cast)
+      Run(dw, borrowed, ko, dy, o);
+    } else {
+      Run(dw, dx, ko, dy, o);
+    }
     std::vector<i128> ga;
     std::vector<uint16_t> gca;
     std::vector<uint8_t> gsa;
@@ -298,7 +310,10 @@ struct Selection {
   std::string shape;
   int block = 0;
   int profile = -1;
-} selection;
+};
+// The command line, read once.
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
+Selection selection;
 bool Selected(const Shape& c) {
   return (selection.shape.empty() || selection.shape == c.tag) &&
          (selection.block == 0 || selection.block == c.b);
@@ -336,16 +351,17 @@ void ShapeCase(const Shape& c, std::mt19937& g) {
 int main(int argc, char** argv) {
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
-    if (a.rfind("shape=", 0) == 0)
+    if (a.starts_with("shape="))
       selection.shape = a.substr(6);
-    else if (a.rfind("block=", 0) == 0)
-      selection.block = std::atoi(a.c_str() + 6);
+    else if (a.starts_with("block="))
+      selection.block =
+          static_cast<int>(std::strtol(a.c_str() + 6, nullptr, 10));
     else if (a == "profile=u" || a == "profile=q")
       selection.profile = a == "profile=q";
     else {
-      fprintf(stderr,
-              "usage: cuda_t_gemm_bsmf<W> [shape=<tag>] [block=<b>] "
-              "[profile=<u|q>]\n");
+      (void)fprintf(stderr,
+                    "usage: cuda_t_gemm_bsmf<W> [shape=<tag>] [block=<b>] "
+                    "[profile=<u|q>]\n");
       return 2;
     }
   }
@@ -356,6 +372,10 @@ int main(int argc, char** argv) {
   printf("device: %s\n", p.name);
   std::vector<Shape>
       list;  // the long rows first: the parallel loop takes the cases in order
+  // The MF4-U x MF16-A packed sum switches accumulator width at K=190387.
+  for (const size_t K : Sizes{190368, 190400})
+    for (int mode = 2; mode < 4; ++mode)
+      list.push_back({"acc64-bound", 32, 1, 1, K, mode});
   // very long rows, saturated: the int64 sums (there is no widening interval;
   // the int32 sums stay inside one block of 32)
   for (const int b : {8, 32})

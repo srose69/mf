@@ -6,8 +6,8 @@
 // rows (tokens), the GEMV kernels the last ones in groups of 8 from the end of
 // the product. A group costs about the same at every number of tokens (at 8
 // the GEMV kernels are bound by arithmetic, not by the weights they read
-// again for every group), and so does a pass of the tile over 64 columns, full
-// or not. With G = TileTuning<kWidth>::Groups groups running faster than such
+// again for every group), and so does a pass of the tile over 32 tokens, full
+// or not. With G = GemvGroups<kWidth>::Count groups running faster than such
 // a pass, the groups take all tokens up to 8 G, and otherwise the r tokens
 // after the last full pass when ceil(r / 8) <= G.
 //
@@ -32,12 +32,15 @@
 
 namespace mf::cuda::kernels {
 
-// Returns the number of tokens that the GEMV kernels take.
+// Returns the number of tokens that the GEMV kernels take (some of them only
+// if MayUseGemv(tokens)).
 template <int kWidth, int kBlock>
-unsigned GemvTokens(bool mf16a, unsigned tokens) {
+unsigned GemvTokens(unsigned tokens) {
   const unsigned groups =
-      static_cast<unsigned>(TileTuning<kWidth>::Groups(kBlock, mf16a));
-  const unsigned rest = tokens % 64;
+      static_cast<unsigned>(GemvGroups<kWidth>::Count(kBlock));
+  const unsigned rest = tokens % kTilePassTokens;
+  // With one group the two bounds are one.
+  // NOLINTNEXTLINE(misc-redundant-expression)
   if (tokens <= 8 || tokens <= 8 * groups) return tokens;
   return rest != 0 && (rest + 7) / 8 <= groups ? rest : 0;
 }
@@ -45,8 +48,11 @@ unsigned GemvTokens(bool mf16a, unsigned tokens) {
 // Returns the arguments of the tokens n0 .. as a product of their own: the
 // activations, their scale bytes and the outputs start at row (or column) n0.
 inline Args TokenArgs(Args a, size_t n0) {
-  a.plane0 += n0 * a.cols;
-  a.plane1 += n0 * a.cols;
+  if (a.plane0 != nullptr) {
+    a.plane0 += n0 * a.cols;
+    a.plane1 += n0 * a.cols;
+  }
+  if (a.act_codes != nullptr) a.act_codes += n0 * a.act_code_stride;
   a.act_scales += n0 * a.act_scale_stride;
   if (a.exact_hi != nullptr) {
     a.exact_hi += n0;
@@ -93,8 +99,8 @@ template <int kWidth, int kBlock, int kActBits>
 void DispatchGemv(const Args& args, unsigned tokens, int rows_per_warp,
                   cudaStream_t stream) {
   if (rows_per_warp == 0) {
-    rows_per_warp =
-        GemvTuning<kWidth>::RowsPerWarp(kBlock, static_cast<int>(tokens));
+    rows_per_warp = GemvTuning<kWidth>::RowsPerWarp(
+        kBlock, static_cast<int>(tokens), kActBits);
   }
   switch (tokens) {
     case 1:
@@ -123,12 +129,16 @@ void DispatchGemv(const Args& args, unsigned tokens, int rows_per_warp,
 template <int kWidth, int kBlock, int kActBits, bool kQ>
 void GemmPiece(const Args& args, unsigned tokens, int rows_per_warp,
                bool tile_only, cudaStream_t stream) {
+  // Without planes (activations borrowed as packed codes) the GEMV kernels
+  // have nothing to read: the tile takes every token.
+  if (args.plane0 == nullptr) {
+    RunGemm<kWidth, kBlock, kActBits, kQ>(args, tokens, stream);
+    return;
+  }
   if constexpr (kQ) {
     RunGemm<kWidth, kBlock, kActBits, kQ>(args, tokens, stream);
   } else {
-    const unsigned gemv = tile_only ? 0
-                                    : GemvTokens<kWidth, kBlock>(
-                                          args.out_scales != nullptr, tokens);
+    const unsigned gemv = tile_only ? 0 : GemvTokens<kWidth, kBlock>(tokens);
     const unsigned tile_tokens = tokens - gemv;
     if (tile_tokens != 0) {
       RunGemm<kWidth, kBlock, kActBits, kQ>(args, tile_tokens, stream);
@@ -145,9 +155,11 @@ void GemmPiece(const Args& args, unsigned tokens, int rows_per_warp,
 // of 64, such that whatever a kernel indexes of the piece stays below `limit`:
 // `per_row` units a row, and `slack` rows after the last one that a GEMV warp
 // reads.
-inline size_t PieceRows(uint64_t limit, uint64_t per_row, uint64_t slack = 0) {
+inline size_t PieceRows(uint64_t limit, uint64_t per_row, uint64_t slack = 0,
+                        uint64_t quantum = 64) {
   const uint64_t rows = limit / std::max<uint64_t>(per_row, 1);
-  return rows > slack ? static_cast<size_t>((rows - slack) / 64 * 64) : 0;
+  return rows > slack ? static_cast<size_t>((rows - slack) / quantum * quantum)
+                      : 0;
 }
 
 // The rows after the last weight row that the kernels read: the padding of the
@@ -163,10 +175,14 @@ void ForEachPiece(const Args& args, size_t tokens, uint64_t limit,
                   const Piece& piece) {
   const size_t rows = args.rows;
   size_t weight_piece = PieceRows(limit, args.element_stride, kRowSlack);
-  // GEMM maps tiles of 64 weight rows to grid.y (at most 65535).
-  weight_piece = std::min(weight_piece, size_t{65535} * 64);
+  // GEMM maps tiles of 32 or 64 weight rows to grid.y (at most 65535).
+  weight_piece = std::min(weight_piece, size_t{32767} * 64);
   size_t token_piece = std::min(PieceRows(limit, args.cols),
                                 PieceRows(limit, args.act_scale_stride));
+  if (args.act_codes != nullptr) {
+    token_piece =
+        std::min(token_piece, PieceRows(limit, args.act_code_stride, 0, 32));
+  }
   if (args.out_scales == nullptr || args.exact_hi != nullptr) {
     weight_piece = std::min(weight_piece, PieceRows(limit, args.out_stride));
   }

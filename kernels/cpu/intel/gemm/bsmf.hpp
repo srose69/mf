@@ -109,6 +109,7 @@ class BsmfWeights {
   }
 
  private:
+  // NOLINTNEXTLINE(cppcoreguidelines-avoid-const-or-ref-data-members)
   const BsmfView& view_;
   TTab ttab_;
   LatticeTables tables_;

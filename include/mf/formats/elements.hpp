@@ -56,7 +56,7 @@ inline uint32_t ReadElementCode(const uint8_t* elem, int width, Layout layout,
     const size_t bit = (col % kChunkElements) * size_t(width) + size_t(t);
     const uint8_t* p = ElementByte(elem, width, layout, chunks, row,
                                    col / kChunkElements, bit);
-    code |= uint32_t((*p >> (bit & 7)) & 1u) << t;
+    code |= ((*p >> (bit & 7)) & 1u) << t;
   }
   return code;
 }

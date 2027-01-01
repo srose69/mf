@@ -92,7 +92,9 @@ __global__ void EncodeSums(const uint4* sums, size_t tokens, size_t features,
         reinterpret_cast<uint16_t*>(codes + token * strides.code_bytes);
     out[feature] = RoundMf16A(value, exponent, byte);
   }
-  if (lane == 0) scales[token * strides.scale_bytes + block] = byte;
+  if (lane == 0) {
+    scales[token * strides.scale_bytes + block] = static_cast<uint8_t>(byte);
+  }
 }
 
 }  // namespace mf::cuda::kernels

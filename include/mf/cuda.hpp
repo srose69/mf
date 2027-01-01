@@ -7,16 +7,17 @@
 //
 //   mf::cuda::DeviceWeights dw(w);   the weights in device memory (once per
 //                                    tensor)
-//   mf::cuda::DeviceActs dx(x);      the activations: decoded on the host into
-//                                    int8 planes (MF8-A: two, K = x0 + 2 x1;
-//                                    MF16-A: three), and their scale bytes
+//   mf::cuda::DeviceActs dx(x);      the activations: their packed codes and
+//                                    scale bytes (the GEMV kernels get int8
+//                                    planes of them on first use)
 //   mf::cuda::DeviceResult dy(dw, dx, mf::Output::kMf16a);
 //   mf::cuda::Gemm(dw, dx, ko, dy);  the kernels of the formats of dw and dx;
 //                                    with -DMF_WEIGHTS / -DMF_ACTS only those
 //                                    (config.hpp)
 //   mf::Mf16aResult y = mf::cuda::DownloadMf16a(dy);
-// The calls are asynchronous on Options::stream except the constructors and the
-// downloads, which synchronize. Errors throw std::runtime_error (CUDA) or
+// The calls are asynchronous on Options::stream except the constructors, the
+// first materialization of activation planes and the downloads, which wait.
+// Errors throw std::runtime_error (CUDA) or
 // std::invalid_argument (shapes, formats).
 #ifndef MF_CUDA_HPP_
 #define MF_CUDA_HPP_

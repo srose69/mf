@@ -1,0 +1,43 @@
+name: Bug report
+description: Report a reproducible correctness, build, runtime or performance regression.
+title: "[Bug]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Search existing issues first. Include a small reproducer and the exact
+        build configuration so the failure can be investigated independently.
+  - type: input
+    id: architecture
+    attributes:
+      label: Architecture / scope
+      description: Use noarch for an architecture-independent bug; otherwise include the CPU ISA or GPU architecture/device.
+      placeholder: noarch; x86-64 / AVX2; CUDA / sm_61 / Tesla P4
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Version and build configuration
+      description: MF version or commit, OS, compiler/toolkit, preset and changed CMake options. For Python issues, include Python/PyTorch versions and wheel or source installation.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Reproducer
+      description: Minimal code or commands, input shapes/formats and steps that reproduce the failure.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected and actual behavior
+      description: Describe the mismatch. For a performance regression, identify the affected case and the baseline.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error output / additional context
+      description: Relevant diagnostics, test output or related issue/TODO item.

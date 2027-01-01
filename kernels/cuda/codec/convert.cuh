@@ -4,9 +4,9 @@
 // Kernels over activation tensors that are already MF-A (MF8-A or MF16-A, the
 // layout of ActView: rows of codes, rows of scale bytes), whatever produced
 // them, an encoder or the output of a product:
-//   SplitPlanes   the int8 planes of the lattice integers that the product
-//                 kernels read (MF8-A: two, K = x0 + 2 x1; MF16-A: three,
-//                 K16 = x0 + 2^7 x1 + 2^14 x2, the sign on every plane);
+//   SplitPlanes   the int8 planes of V = K mu that the product kernels read
+//                 (MF8-A: two, V = x0 + 2^7 x1; MF16-A: three, V = x0 + 2^7 x1
+//                 + 2^14 x2, the sign on every plane);
 //   RowSums       the sum over a row of |K| mu 2^x, the bound of the output
 //                 scale (mf::ActivationL1), and MaxRowSums;
 //   CastActs      the values as float32, float16 or bfloat16 (a cast, as
@@ -40,22 +40,24 @@ MF_DEVICE int SignedLattice(const uint8_t* row_codes, size_t k) {
 }
 
 // Writes the planes of the tensor into `planes`: rows x cols int8 per plane,
-// the planes one after the other. A thread takes one element.
+// the planes one after the other, of V = K mu with the multiplier mu of the
+// scale byte of the block. A thread takes one element.
 template <int kBits>
-__global__ void SplitPlanes(const uint8_t* codes, size_t rows, size_t cols,
-                            ActStrides strides, int8_t* planes) {
+__global__ void SplitPlanes(const uint8_t* codes, const uint8_t* scales,
+                            size_t rows, size_t cols, ActStrides strides,
+                            int8_t* planes) {
   const size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i >= rows * cols) return;
   const size_t row = i / cols, k = i % cols;
   const int value = SignedLattice<kBits>(codes + row * strides.code_bytes, k);
+  const int mu = 8 + (scales[row * strides.scale_bytes + k / 32] & 7);
   const size_t plane = rows * cols;
+  const int sign = value < 0 ? -1 : 1,
+            magnitude = (value < 0 ? -value : value) * mu;
+  planes[i] = static_cast<int8_t>(sign * (magnitude & 127));
   if constexpr (kBits == 8) {
-    const bool wide = value > 127 || value < -127;
-    planes[i] = static_cast<int8_t>(wide ? 0 : value);
-    planes[plane + i] = static_cast<int8_t>(wide ? value / 2 : 0);
+    planes[plane + i] = static_cast<int8_t>(sign * (magnitude >> 7));
   } else {
-    const int sign = value < 0 ? -1 : 1, magnitude = value < 0 ? -value : value;
-    planes[i] = static_cast<int8_t>(sign * (magnitude & 127));
     planes[plane + i] = static_cast<int8_t>(sign * ((magnitude >> 7) & 127));
     planes[2 * plane + i] = static_cast<int8_t>(sign * (magnitude >> 14));
   }

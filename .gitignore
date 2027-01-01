@@ -5,3 +5,9 @@ __pycache__/
 build/
 docs/*
 !docs/styleguide.txt
+!docs/references.md
+.vscode
+.ruff_cache
+.venv
+.github/*
+!.github/ISSUE_TEMPLATE/

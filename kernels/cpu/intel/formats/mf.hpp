@@ -96,7 +96,8 @@ inline LatticeTables MakeTables(const ElementLattice& lattice) {
   LatticeTables tables = {};
   const int ranges = kH(lattice.w), positions = kR(lattice.w);
   for (int g = 0; g < ranges; ++g) {
-    const int32_t start = lattice.k[g * positions];
+    const int32_t start =
+        lattice.k[static_cast<size_t>(g) * static_cast<size_t>(positions)];
     tables.start_low[g] = static_cast<uint8_t>(start & 255);
     tables.start_high[g] = static_cast<uint8_t>(start >> 8);
     tables.step[g] = lattice.steps[g];

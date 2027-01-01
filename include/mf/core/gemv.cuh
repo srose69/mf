@@ -2,9 +2,9 @@
 // Copyright 2026 Ivan K. (Simple Rose)
 // MF | CUDA: shared parts, GEMV (1..8 vectors), split-K reduction, K = 0 path
 // Requires mf.hpp. Build: nvcc -ccbin g++-12 -arch=sm_61 -O3 -std=c++17 (Pascal
-// and newer). Not thread-safe: the split-K workspace, the prepared-B buffer and
-// the SM count are process-wide statics tied to the current device, so use one
-// device and one stream at a time (no multi-GPU or concurrent callers).
+// and newer). Scratch belongs to a host thread, device and stream ID. Calls on
+// different devices or streams do not share it; one host thread may switch
+// devices. Scratch-using paths reject CUDA graph capture.
 //
 //   D = A * B^T,  A: M x K (weights), B: N x K (activations), D: M x N,
 //   row-major. Accumulation is exact (integer), one rounding at the output.
@@ -58,6 +58,18 @@
 
 namespace mf::core::cuda {
 
+namespace detail {
+inline void FreeOnDevice(int device, void* first, void* second) noexcept {
+  if (first == nullptr && second == nullptr) return;
+  int previous = 0;
+  if (cudaGetDevice(&previous) != cudaSuccess) return;
+  if (previous != device && cudaSetDevice(device) != cudaSuccess) return;
+  if (first != nullptr) cudaFree(first);
+  if (second != nullptr) cudaFree(second);
+  if (previous != device) cudaSetDevice(previous);
+}
+}  // namespace detail
+
 // ---------------------------------------------------------------- device data
 // Device layout (private to the CUDA code, built from the aligned host Tensor
 // on upload):
@@ -75,6 +87,7 @@ struct DeviceTensor {
          nbytes = 0;  // kp = pcols
   Format format = Format::kMF8Q;
   int scale = 0, block = 0, width = 8;
+  int device = -1;
   DeviceTensor() = default;
   explicit DeviceTensor(const Tensor& t)
       : rows(t.Rows()),
@@ -91,23 +104,29 @@ struct DeviceTensor {
     if (block && block % 32)
       throw std::invalid_argument("CUDA: block must be a multiple of 32");
     if (block > 16384) throw std::invalid_argument("CUDA: block > 16384");
+    MF_CUDA_CHECK(cudaGetDevice(&device));
     nbytes = rows_pad * ng * gb;
     std::vector<uint8_t> h(nbytes + 64, 0);
     for (size_t r = 0; r < rows; ++r)
       for (size_t g = 0; g < ng; ++g)
         std::memcpy(h.data() + ((r / 32 * ng + g) * 32 + r % 32) * gb,
                     t.Row(r) + g * gb, gb);
-    MF_CUDA_CHECK(cudaMalloc(&data, nbytes + 64));
-    MF_CUDA_CHECK(
-        cudaMemcpy(data, h.data(), nbytes + 64, cudaMemcpyHostToDevice));
-    if (block && rows) {
-      std::vector<uint16_t> sc(rows_pad / 32 * nblk * 32, 0);
-      for (size_t r = 0; r < rows; ++r)
-        for (size_t b = 0; b < nblk; ++b)
-          sc[(r / 32 * nblk + b) * 32 + r % 32] = t.Bscale(r, b);
-      MF_CUDA_CHECK(cudaMalloc(&bs, sc.size() * 2));
+    try {
+      MF_CUDA_CHECK(cudaMalloc(&data, nbytes + 64));
       MF_CUDA_CHECK(
-          cudaMemcpy(bs, sc.data(), sc.size() * 2, cudaMemcpyHostToDevice));
+          cudaMemcpy(data, h.data(), nbytes + 64, cudaMemcpyHostToDevice));
+      if (block && rows) {
+        std::vector<uint16_t> sc(rows_pad / 32 * nblk * 32, 0);
+        for (size_t r = 0; r < rows; ++r)
+          for (size_t b = 0; b < nblk; ++b)
+            sc[(r / 32 * nblk + b) * 32 + r % 32] = t.Bscale(r, b);
+        MF_CUDA_CHECK(cudaMalloc(&bs, sc.size() * 2));
+        MF_CUDA_CHECK(
+            cudaMemcpy(bs, sc.data(), sc.size() * 2, cudaMemcpyHostToDevice));
+      }
+    } catch (...) {
+      detail::FreeOnDevice(device, data, bs);
+      throw;
     }
   }
   DeviceTensor(const DeviceTensor&) = delete;
@@ -128,12 +147,10 @@ struct DeviceTensor {
     std::swap(scale, o.scale);
     std::swap(block, o.block);
     std::swap(width, o.width);
+    std::swap(device, o.device);
     return *this;
   }
-  ~DeviceTensor() {
-    if (data) cudaFree(data);
-    if (bs) cudaFree(bs);
-  }
+  ~DeviceTensor() { detail::FreeOnDevice(device, data, bs); }
 };
 
 // Output target. kind: 0 - MF codes (uint16 per element), 1 - float32, 2 -
@@ -186,9 +203,9 @@ struct GemvPlan {
 #ifdef __CUDACC__
 // The dynamic shared memory of a launch (its size is the third launch
 // parameter); every kernel below that uses it declares its tiles over it.
-extern __shared__ __align__(16) unsigned char smem_raw
-    [];  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables):
-         // CUDA dynamic shared memory
+// CUDA dynamic shared memory.
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
+extern __shared__ __align__(16) unsigned char smem_raw[];
 namespace dev {
 __device__ __forceinline__ int Dp4a(int a, int b, int c) {
   int r;
@@ -782,6 +799,13 @@ inline KArgs MakeArgs(const DeviceTensor& A, const DeviceTensor& B,
   if (A.block != B.block)
     throw std::invalid_argument("blocked operands must share the block size");
   if (A.cols > UINT32_MAX) throw std::length_error("K > 2^32-1");
+  if (A.rows != 0 && B.rows != 0 && A.cols != 0) {
+    int device = 0;
+    MF_CUDA_CHECK(cudaGetDevice(&device));
+    if (A.device != device || B.device != device)
+      throw std::invalid_argument(
+          "CUDA GEMM operands must be on the current device");
+  }
   KArgs a{};
   a.a = A.data;
   a.b = B.data;
@@ -852,37 +876,66 @@ inline int SmCount() {
   MF_CUDA_CHECK(cudaDeviceGetAttribute(&v, cudaDevAttrMultiProcessorCount, d));
   return v;
 }
-// Split-K workspace: exact int128 partials; grows on demand, reused between the
-// calls of a host thread (one per thread: calls from several threads do not
-// share it).
-inline i128* Workspace(size_t bytes) {
-  thread_local void* p = nullptr;
-  thread_local size_t cap = 0;
-  if (bytes > cap) {
-    if (p) {
-      cudaDeviceSynchronize();
-      cudaFree(p);
-    }
-    MF_CUDA_CHECK(cudaMalloc(&p, bytes));
-    cap = bytes;
-  }
-  return static_cast<i128*>(p);
-}
 inline constexpr size_t kMaxWorkspace = size_t(512) << 20;
-// Scratch for the decoded activations of the tile kernel; grows on demand and
-// is per host thread like the workspace.
-inline uint32_t* PrepBuffer(size_t bytes) {
-  thread_local void* p = nullptr;
-  thread_local size_t cap = 0;
-  if (bytes > cap) {
-    if (p) {
-      cudaDeviceSynchronize();
-      cudaFree(p);
-    }
-    MF_CUDA_CHECK(cudaMalloc(&p, bytes));
-    cap = bytes;
+struct ScratchBuffer {
+  void* data = nullptr;
+  size_t capacity = 0;
+
+  void Release() {
+    if (data == nullptr) return;
+    MF_CUDA_CHECK(cudaFree(data));
+    data = nullptr;
+    capacity = 0;
   }
-  return static_cast<uint32_t*>(p);
+  void* Reserve(size_t bytes) {
+    if (bytes > capacity) {
+      Release();
+      MF_CUDA_CHECK(cudaMalloc(&data, bytes));
+      capacity = bytes;
+    }
+    return data;
+  }
+};
+
+struct StreamScratch {
+  int device;
+  ScratchBuffer sums, prepared;
+  explicit StreamScratch(int d) : device(d) {}
+  StreamScratch(const StreamScratch&) = delete;
+  StreamScratch& operator=(const StreamScratch&) = delete;
+  StreamScratch(StreamScratch&&) = delete;
+  StreamScratch& operator=(StreamScratch&&) = delete;
+  ~StreamScratch() { FreeOnDevice(device, sums.data, prepared.data); }
+};
+
+inline auto& ScratchCache() {
+  thread_local std::map<std::pair<int, unsigned long long>, StreamScratch>
+      cache;
+  return cache;
+}
+
+// The stream ID also distinguishes a fresh stream whose handle was reused
+// while the previous stream still has pending work.
+inline StreamScratch& ScratchFor(cudaStream_t stream) {
+  cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
+  MF_CUDA_CHECK(cudaStreamIsCapturing(stream, &capture));
+  if (capture != cudaStreamCaptureStatusNone)
+    throw std::runtime_error(
+        "CUDA MF core scratch cannot be captured in a graph");
+  int device = 0;
+  unsigned long long id = 0;
+  MF_CUDA_CHECK(cudaGetDevice(&device));
+  MF_CUDA_CHECK(cudaStreamGetId(stream, &id));
+  return ScratchCache()
+      .try_emplace(std::pair{device, id}, device)
+      .first->second;
+}
+
+inline i128* Workspace(size_t bytes, cudaStream_t stream) {
+  return static_cast<i128*>(ScratchFor(stream).sums.Reserve(bytes));
+}
+inline uint32_t* PrepBuffer(size_t bytes, cudaStream_t stream) {
+  return static_cast<uint32_t*>(ScratchFor(stream).prepared.Reserve(bytes));
 }
 
 // GEMV plan: segment length (groups), shared size, and the number of K splits
@@ -920,6 +973,20 @@ inline bool GemvOk(const DeviceTensor& A, const DeviceTensor& B, int nv) {
 }
 }  // namespace detail
 
+// Releases the scratch on the current device for this host thread, including
+// entries for streams that have been destroyed. CUDA may wait for pending work.
+inline void TrimScratch() {
+  int device = 0;
+  MF_CUDA_CHECK(cudaGetDevice(&device));
+  auto& cache = detail::ScratchCache();
+  auto entry = cache.lower_bound({device, 0});
+  while (entry != cache.end() && entry->first.first == device) {
+    entry->second.sums.Release();
+    entry->second.prepared.Release();
+    entry = cache.erase(entry);
+  }
+}
+
 #ifdef __CUDACC__
 namespace detail {
 template <int kW, int kSa, int kSb, bool kBl, bool kWd, int kNv, int kU>
@@ -929,7 +996,7 @@ inline void RunGemv(KArgs a, const DeviceTensor& A, cudaStream_t st) {
   AllowSmem(reinterpret_cast<const void*>(kern), pl.smem);
   const size_t outs = size_t(a.M) * a.N;
   if (size_t(pl.nsplit) * outs * 16 > kMaxWorkspace) pl.nsplit = 1;
-  a.ws = pl.nsplit > 1 ? Workspace(size_t(pl.nsplit) * outs * 16) : nullptr;
+  a.ws = pl.nsplit > 1 ? Workspace(size_t(pl.nsplit) * outs * 16, st) : nullptr;
   const dim3 grid(unsigned((A.rows + 127) / 128), unsigned(pl.nsplit));
   kern<<<grid, 128, pl.smem, st>>>(a, pl);
   MF_CUDA_CHECK(cudaGetLastError());

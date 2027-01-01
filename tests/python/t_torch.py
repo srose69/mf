@@ -11,12 +11,15 @@ Usage: MF_LIBRARY=<build>/libmf.so PYTHONPATH=python
 python3 tests/python/t_torch.py
 (ctest: python_t_torch)"""
 import copy
+import gc
+import io
 import struct
 import sys
 
 import torch
 
 import mf
+import mf.ops
 import mf.torch as mft
 
 F = torch.nn.functional
@@ -49,6 +52,78 @@ def refuses(f):
     except NotImplementedError:
         return True
     return False
+
+
+def functions_of(x, other, dev):
+    """Runs every function on Acts, through mf.ops and through torch, checks
+    them against the float ones; returns the bytes of the results."""
+    xf, of = x.float(), other.float()
+    positive = mft.Acts.from_float(xf.abs() + 0.5, x.width)
+    pf = positive.float()
+    gain = mft.Acts.from_float(torch.linspace(0.5, 1.5, K).to(dev), 16)
+    gf = gain.float()
+    # the function, its float counterpart
+    cases = {
+        "sigmoid": (torch.sigmoid(x), torch.sigmoid(xf)),
+        "tanh": (torch.tanh(x), torch.tanh(xf)),
+        "gelu": (F.gelu(x, approximate="tanh"), F.gelu(xf, approximate="tanh")),
+        "silu": (torch.nn.SiLU()(x), F.silu(xf)),
+        "swiglu": (mf.ops.swiglu(x, other), F.silu(xf) * of),
+        "exp": (torch.exp(x), torch.exp(xf)),
+        "exp2": (torch.exp2(x), torch.exp2(xf)),
+        "log2": (torch.log2(positive), torch.log2(pf)),
+        "sqrt": (torch.sqrt(positive), torch.sqrt(pf)),
+        "rsqrt": (torch.rsqrt(positive), torch.rsqrt(pf)),
+        "pow": (positive**other, pf**of),
+        "div": (x / positive, xf / pf),
+        "softmax": (F.softmax(x, dim=-1), torch.softmax(xf, dim=-1)),
+        "rms_norm": (
+            mf.ops.rms_norm(x, gain, 1e-5),
+            xf * gf / (xf.pow(2).mean(-1, keepdim=True) + 1e-5).sqrt(),
+        ),
+    }
+    results = []
+    for name, (got, want) in cases.items():
+        value = got.float()
+        check(
+            isinstance(got, mft.Acts)
+            and got.width == 16
+            and got.shape == x.shape
+            and float((value - want).abs().amax() / want.abs().amax()) < 1e-3,
+            f"{name} on {dev}",
+        )
+        results.append(value.cpu())
+    chosen = mf.ops.swiglu(x, other)
+    given = mf.ops.swiglu(x, other, ko=chosen.kx)
+    check(
+        same_bits(chosen.codes, given.codes)
+        and same_bits(chosen.scales, given.scales),
+        f"a given output scale on {dev}",
+    )
+    host_x, host_other = host_acts(x), host_acts(other)
+    check(
+        mf.ops.swiglu(host_x, host_other).to_bytes()
+        == host_acts(chosen).to_bytes(),
+        f"plain Python and PyTorch SwiGLU agree on {dev}",
+    )
+    norm = F.rms_norm(x, (K,), gain, eps=1e-5)
+    check(
+        host_acts(norm).to_bytes()
+        == mf.ops.rms_norm(host_x, host_acts(gain), eps=1e-5).to_bytes(),
+        f"F.rms_norm and plain Python agree on {dev}",
+    )
+    unit = F.rms_norm(x, (K,))
+    check(
+        torch.allclose(
+            unit.float(), F.rms_norm(xf, (K,)), atol=1e-4, rtol=1e-4
+        ),
+        f"F.rms_norm with default weight and epsilon on {dev}",
+    )
+    check(
+        refuses(lambda: F.gelu(x)) and refuses(lambda: x.softmax(0)),
+        f"the erf GELU or a softmax over the tokens ran on {dev}",
+    )
+    return results
 
 
 torch.manual_seed(0)
@@ -101,6 +176,7 @@ for tag, outs in results.items():
 
 # casts, views, select, slice, cat, the sum and the product, refusals
 results_ops = []
+results_functions = []
 for dev in devices:
     x = mft.Acts.from_float(X.to(dev), 16)
     check(
@@ -157,6 +233,37 @@ for dev in devices:
         torch.equal(torch.cat([x[:3], x[3:]]).float().cpu(), x.float().cpu()),
         f"cat on {dev}",
     )
+    grid = mft.Acts.from_float(X.to(dev).repeat(4, 1), 16).view(2, 2, N, K)
+    values = grid.float()
+    for index in (
+        (1,), (slice(None), -1), (slice(None), slice(None), slice(-1, None)),
+        (slice(None), slice(None), slice(1, None, 2)),
+        (slice(None), slice(None), slice(1, 1), slice(None)),
+    ):
+        got = grid[index]
+        check(
+            got.shape == values[index].shape
+            and torch.equal(got.float(), values[index])
+            and got.codes.is_contiguous() and got.scales.is_contiguous(),
+            f"leading index {index} on {dev}",
+        )
+    prefix, suffix = grid[..., :2, :], grid[..., 2:, :]
+    joined = torch.cat([prefix, suffix], dim=-2)
+    check(
+        torch.equal(joined.codes, grid.codes)
+        and torch.equal(joined.scales, grid.scales)
+        and torch.equal(grid.select(-2, -1).float(), values.select(-2, -1))
+        and refuses(lambda: grid[..., :2])
+        and refuses(lambda: torch.cat([grid, grid], dim=-1)),
+        f"leading cat and feature-axis restrictions on {dev}",
+    )
+    tail = grid[..., -1:, :]
+    full = mf.ops.silu(grid)
+    check(
+        torch.equal(x.view(1, N, K)[0].codes, x.codes)
+        and torch.equal(mf.ops.silu(tail, ko=full.kx).float(), full.float()[..., -1:, :]),
+        f"sliced storage works as a native operand on {dev}",
+    )
     check(x.to("cpu").device.type == "cpu", f"to(device) on {dev}")
     check(
         refuses(lambda: x.sum())
@@ -192,6 +299,7 @@ for dev in devices:
         f"the sum and the product against the float ones on {dev}",
     )
     results_ops.append((s.float().cpu(), p.float().cpu()))
+    results_functions.append(functions_of(x, other, dev))
     w = mft.Weights.from_float(W, 4, 16, dev)
     check(
         torch.equal(
@@ -202,6 +310,14 @@ for dev in devices:
     )
     check(refuses(lambda: w + 1) and w.shape == (M, K), f"weights on {dev}")
 
+check(
+    all(
+        torch.equal(a, b)
+        for r in results_functions
+        for a, b in zip(results_functions[0], r)
+    ),
+    "the functions differ between the devices",
+)
 check(
     all(
         torch.equal(results_ops[0][0], r[0])
@@ -227,6 +343,12 @@ for dev in devices:
         "convert: in_features 30 must stay a float layer",
     )
     q = q.to(dev)
+    check(
+        q[0].bsmf.device.type == "cpu"
+        and q[0].weight.data_bytes is q[0].bsmf
+        and q[0].weight.device.type == dev,
+        f"Linear keeps serialized weights on the host when executing on {dev}",
+    )
     x = X.to(dev)
     xa = mft.Acts.from_float(x, 16)
     ya = q[1](q[0](xa))  # MF all the way
@@ -281,14 +403,23 @@ for dev in devices:
             replacement.weight.mul_(-2)
         new = mft.Linear.from_linear(replacement, 4, 8)
         before = old(x)
-        old.load_state_dict(new.state_dict(), assign=assign)
+        state = new.state_dict()
+        if assign and dev == "cuda":
+            state["bsmf"] = state["bsmf"].to(dev)  # pre-CPU-storage checkpoint
+        old.load_state_dict(state, assign=assign)
         check(
-            torch.equal(old(x), new(x)) and not torch.equal(old(x), before),
+            old.bsmf.device.type == "cpu"
+            and torch.equal(old(x), new(x)) and not torch.equal(old(x), before),
             f"load_state_dict assign={assign} invalidates weights on {dev}",
         )
     with torch.inference_mode():
         inferred = mft.Linear.from_linear(model[0], 4, 8).to(dev)
         expected = inferred(x)
+        cached = inferred.weight
+        check(
+            inferred.weight is cached and not inferred.bsmf.is_inference(),
+            f"Linear caches weights in inference_mode on {dev}",
+        )
         inferred.bsmf.copy_(new.bsmf)
         check(
             torch.equal(inferred(x), new(x))
@@ -299,6 +430,9 @@ for dev in devices:
         torch.equal(inferred(x), new(x)),
         f"layer created in inference_mode used outside it on {dev}",
     )
+    old_handle = inferred.weight.tensor
+    inferred.ko = -12
+    check(inferred.weight.tensor is old_handle, f"changing ko on {dev} reuses weights")
 
 shared = torch.nn.Linear(K, 64, bias=False)
 aliases = torch.nn.Module()
@@ -320,6 +454,53 @@ check(
     ),
     "a bias on Acts has no native sum yet",
 )
+
+if "cuda" in devices:
+    cpu_weight = mft.Weights.from_float(W, 4, 16, "cpu")
+    torch.cuda.synchronize()
+    gc.collect()
+    torch.cuda.reset_peak_memory_stats()
+    before = torch.cuda.memory_allocated()
+    cuda_weight = cpu_weight.cuda()
+    cuda_layer = mft.Linear(cpu_weight).cuda()
+    check(
+        torch.cuda.max_memory_allocated() == before,
+        "moving weights and a Linear allocates no PyTorch VRAM",
+    )
+    check(
+        cuda_weight.device.type == "cuda"
+        and cuda_weight.data_bytes.device.type == "cpu"
+        and cuda_weight.data_bytes.data_ptr() == cpu_weight.data_bytes.data_ptr()
+        and cuda_weight.tensor.layout == cpu_weight.tensor.layout
+        and cuda_layer.weight.device == cuda_weight.device,
+        "moving weights preserves host storage and layout",
+    )
+    check(
+        torch.equal(
+            F.linear(mft.Acts.from_float(X.cuda()), cuda_weight).float().cpu(),
+            F.linear(mft.Acts.from_float(X), cpu_weight).float(),
+        ),
+        "CUDA uploads CPU-layout weights without changing the product",
+    )
+    legacy = cuda_weight.detach()
+    legacy.data_bytes = legacy.data_bytes.cuda()
+    checkpoint = io.BytesIO()
+    torch.save(legacy, checkpoint)
+    checkpoint.seek(0)
+    restored = torch.load(checkpoint, weights_only=False)
+    check(
+        restored.device == cuda_weight.device
+        and restored.data_bytes.device.type == "cpu"
+        and torch.equal(restored.data_bytes, cpu_weight.data_bytes),
+        "a legacy standalone CUDA Weights loads with CPU storage",
+    )
+    biased = mft.Linear(cpu_weight, torch.ones(W.shape[0]))
+    state = biased.state_dict()
+    biased.cuda().load_state_dict(state, assign=True)
+    check(
+        biased.bias.device.type == "cuda" and biased(X.cuda()).device.type == "cuda",
+        "assigning a CPU checkpoint to a biased CUDA Linear",
+    )
 
 # a call on another CUDA device leaves the current device of PyTorch
 if len(devices) > 1 and torch.cuda.device_count() > 1:
